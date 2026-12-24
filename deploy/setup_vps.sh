@@ -123,6 +123,22 @@ cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encod
 print(f"[+] Updated {cfg_path} -> jarvis-android ({url})")
 PYEOF
   chmod 600 "$MCP_CFG"
+
+  mkdir -p "$HOME/.gemini/antigravity-cli"
+  AGY_SETTINGS="$HOME/.gemini/antigravity-cli/settings.json"
+  .venv/bin/python - "$AGY_SETTINGS" <<'PYEOF'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = {}
+if p.exists() and p.read_text(encoding="utf-8").strip():
+    data = json.loads(p.read_text(encoding="utf-8"))
+perms = data.setdefault("permissions", {})
+allow = perms.setdefault("allow", [])
+if "mcp(jarvis-android/*)" not in allow:
+    allow.append("mcp(jarvis-android/*)")
+p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+print(f"[+] Updated {p} -> allow mcp(jarvis-android/*)")
+PYEOF
 fi
 
 echo "=== [6/6] Installing systemd service unit ==="

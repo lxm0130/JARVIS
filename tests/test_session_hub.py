@@ -75,6 +75,48 @@ async def test_get_screen_broadcasts_stealth_overlay_visibility() -> None:
     ]
 
 
+async def test_unified_hub_and_authenticated_mcp_lifespan() -> None:
+    import threading
+    import time
+
+    import uvicorn
+
+    from jarvis.brain.mcp_client import MCPControlClient
+    from jarvis.mcp_server.auth import BearerAuthMiddleware
+
+    hub = SessionHub()
+    driver = MockDriver(MockDeviceState())
+    guard = SafetyGuard.from_yaml(POLICY_PATH)
+    mcp, _ = create_mcp_server(JarvisSettings(driver="mock"), driver=driver, guard=guard, hub=hub)
+
+    token = "unified-lifespan-tok"
+    mcp_asgi = BearerAuthMiddleware(mcp.streamable_http_app(host="127.0.0.1"), expected_token=token)
+    app = build_hub_app(hub, auth_token=token, mcp_app=mcp_asgi)
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=18769, log_level="error")
+    server = uvicorn.Server(config)
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    try:
+        for _ in range(30):
+            try:
+                async with MCPControlClient(
+                    transport="streamable-http",
+                    url="http://127.0.0.1:18769/mcp",
+                    auth_token=token,
+                ) as client:
+                    fg = await client.get_foreground()
+                    assert fg.package == "com.android.launcher3"
+                    break
+            except Exception:
+                time.sleep(0.15)
+        else:
+            raise AssertionError("Unified Hub + Authenticated MCP failed to serve /mcp")
+    finally:
+        server.should_exit = True
+        t.join(timeout=3)
+
+
 async def test_mcp_hub_interaction_tools_and_phone_approval() -> None:
     hub = SessionHub()
     driver = MockDriver(MockDeviceState())

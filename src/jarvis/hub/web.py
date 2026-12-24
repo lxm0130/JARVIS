@@ -126,13 +126,16 @@ def build_hub_app(
 
     lifespan = None
     if mcp_app is not None:
-        # Preserve MCP StreamableHTTP's lifespan (session manager startup/shutdown)
-        sub_router: Any = getattr(mcp_app, "router", None)
+        # Unwrap ASGI middlewares (e.g. BearerAuthMiddleware) to preserve MCP StreamableHTTP lifespan
+        inner_app: Any = mcp_app
+        while not hasattr(inner_app, "router") and hasattr(inner_app, "app"):
+            inner_app = inner_app.app
+        sub_router: Any = getattr(inner_app, "router", None)
         if sub_router is not None and hasattr(sub_router, "lifespan_context"):
             @asynccontextmanager
             async def _combined_lifespan(app: Starlette) -> AsyncIterator[None]:
                 del app
-                async with sub_router.lifespan_context(mcp_app):
+                async with sub_router.lifespan_context(inner_app):
                     yield
 
             lifespan = _combined_lifespan
