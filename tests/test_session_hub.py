@@ -52,6 +52,29 @@ def test_hub_pwa_routes_and_auth() -> None:
         assert echo["data"]["text"] == "打开设置"
 
 
+async def test_get_screen_broadcasts_stealth_overlay_visibility() -> None:
+    hub = SessionHub()
+    events: list[dict] = []
+
+    async def _capture_broadcast(ev: dict) -> None:
+        events.append(ev)
+
+    hub.broadcast = _capture_broadcast  # type: ignore[method-assign]
+    # Simulate one connected overlay client
+    hub._clients[object()] = asyncio.get_running_loop()  # type: ignore[arg-type]
+
+    driver = MockDriver(MockDeviceState())
+    guard = SafetyGuard.from_yaml(POLICY_PATH)
+    _, service = create_mcp_server(JarvisSettings(driver="mock"), driver=driver, guard=guard, hub=hub)
+
+    await service.get_screen(allow_cached=False)
+    vis_events = [e for e in events if e.get("type") == "capture_visibility"]
+    assert vis_events == [
+        {"type": "capture_visibility", "data": {"hidden": True}},
+        {"type": "capture_visibility", "data": {"hidden": False}},
+    ]
+
+
 async def test_mcp_hub_interaction_tools_and_phone_approval() -> None:
     hub = SessionHub()
     driver = MockDriver(MockDeviceState())

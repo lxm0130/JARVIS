@@ -75,6 +75,12 @@ class SessionHub:
             else:
                 asyncio.run_coroutine_threadsafe(self._send_ws_safe(ws, event), ws_loop)
 
+    async def set_overlay_hidden(self, hidden: bool) -> None:
+        """Ask connected native overlays to temporarily hide during screenshot capture."""
+        if not self._clients:
+            return
+        await self.broadcast({"type": "capture_visibility", "data": {"hidden": hidden}})
+
     async def set_running_goal(self, goal: str | None) -> None:
         self._running_goal = goal
         if goal is not None:

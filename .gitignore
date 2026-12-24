@@ -32,3 +32,12 @@ screen_*.jpg
 Thumbs.db
 .vscode/
 .idea/
+
+# Android Overlay build outputs
+android-overlay/local.properties
+android-overlay/.gradle/
+android-overlay/build/
+android-overlay/app/build/
+android-overlay/.idea/
+*.apk
+*.aab

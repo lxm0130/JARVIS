@@ -43,8 +43,16 @@ class AtomicControlService:
         self.hub = hub or SessionHub()
 
     async def get_screen(self, allow_cached: bool = False) -> dict[str, Any]:
-        frame = await self.driver.get_screen(allow_cached=allow_cached)
-        return frame.model_dump()
+        has_overlay = self.hub.snapshot().connected_clients > 0 and not allow_cached
+        if has_overlay:
+            await self.hub.set_overlay_hidden(True)
+            await asyncio.sleep(0.08)
+        try:
+            frame = await self.driver.get_screen(allow_cached=allow_cached)
+            return frame.model_dump()
+        finally:
+            if has_overlay:
+                await self.hub.set_overlay_hidden(False)
 
     async def wait_for_screen_settle(
         self,
