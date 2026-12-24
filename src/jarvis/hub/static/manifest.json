@@ -1,0 +1,9 @@
+{
+  "name": "JARVIS 手机控制台",
+  "short_name": "JARVIS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "description": "Skydive-style mobile text & voice interaction box for JARVIS Android MCP"
+}

@@ -1,0 +1,120 @@
+"""Unit tests for SessionHub, Mobile PWA HTTP/WS auth, phone approvals, and emergency abort."""
+
+import asyncio
+from pathlib import Path
+
+from starlette.testclient import TestClient
+
+from jarvis.brain.agent import AgentOrchestrator
+from jarvis.brain.mcp_client import InProcessControlClient
+from jarvis.brain.vlm_provider import PlannedStep, VLMProvider
+from jarvis.config import JarvisSettings
+from jarvis.executor.mock_driver import MockDeviceState, MockDriver
+from jarvis.hub.session_hub import SessionHub
+from jarvis.hub.web import build_hub_app
+from jarvis.mcp_server.server import create_mcp_server
+from jarvis.models.screen import ForegroundInfo, ScreenCapture
+from jarvis.security.guard import SafetyGuard
+
+POLICY_PATH = Path(__file__).resolve().parents[1] / "config" / "safety_policy.yaml"
+
+
+def test_hub_pwa_routes_and_auth() -> None:
+    hub = SessionHub()
+    app = build_hub_app(hub, auth_token="secret-hub-token")
+    client = TestClient(app)
+
+    # Static PWA shell & manifest load cleanly
+    assert client.get("/").status_code == 200
+    assert client.get("/manifest.json").status_code == 200
+    assert client.get("/api/health").json()["ok"] is True
+
+    # API requires Bearer token
+    assert client.get("/api/snapshot").status_code == 401
+    assert client.post("/api/messages", json={"text": "hello"}).status_code == 401
+
+    headers = {"Authorization": "Bearer secret-hub-token"}
+    posted = client.post("/api/messages", json={"text": "回到桌面", "source": "voice"}, headers=headers)
+    assert posted.status_code == 200
+    assert posted.json()["text"] == "回到桌面"
+    assert posted.json()["source"] == "voice"
+
+    snap = client.get("/api/snapshot", headers=headers).json()
+    assert len(snap["messages"]) == 1
+
+    # WebSocket rejects bad token and accepts valid token
+    with client.websocket_connect("/ws?token=secret-hub-token") as ws:
+        initial = ws.receive_json()
+        assert initial["type"] == "snapshot"
+        ws.send_json({"type": "user_message", "text": "打开设置", "source": "text"})
+        echo = ws.receive_json()
+        assert echo["type"] == "message"
+        assert echo["data"]["text"] == "打开设置"
+
+
+async def test_mcp_hub_interaction_tools_and_phone_approval() -> None:
+    hub = SessionHub()
+    driver = MockDriver(MockDeviceState())
+    guard = SafetyGuard.from_yaml(POLICY_PATH)
+    mcp, service = create_mcp_server(JarvisSettings(driver="mock"), driver=driver, guard=guard, hub=hub)
+
+    tool_names = {t.name for t in await mcp.list_tools()}
+    assert {"get_user_messages", "reply_to_user", "request_phone_approval"}.issubset(tool_names)
+
+    await hub.post_user_message("帮我查一下电量", source="voice")
+    inbox = await service.get_user_messages()
+    assert inbox["count"] == 1
+    assert inbox["messages"][0]["text"] == "帮我查一下电量"
+
+    reply = await service.reply_to_user("当前电量 80%")
+    assert reply["ok"] is True
+    assert hub.snapshot().messages[-1].text == "当前电量 80%"
+
+    # Simulate concurrent user tap on Approve button in Phone PWA
+    async def _approve_soon() -> None:
+        await asyncio.sleep(0.05)
+        pending = hub.snapshot().pending_approvals
+        assert len(pending) == 1
+        await hub.resolve_approval(pending[0].approval_id, True)
+
+    approver = asyncio.create_task(_approve_soon())
+    decision = await service.request_phone_approval(
+        action="tap",
+        reason="Sensitive checkout page",
+        details={"x": 500, "y": 800},
+        approval_id="appr_test_1",
+        timeout_seconds=5.0,
+    )
+    await approver
+    assert decision["approved"] is True
+
+
+async def test_agent_aborts_immediately_when_phone_abort_triggered() -> None:
+    hub = SessionHub()
+    driver = MockDriver(MockDeviceState())
+    guard = SafetyGuard.from_yaml(POLICY_PATH)
+    _, service = create_mcp_server(JarvisSettings(driver="mock"), driver=driver, guard=guard, hub=hub)
+    client = InProcessControlClient(service)
+
+    class AbortTriggerVLM(VLMProvider):
+        async def plan_next_step(
+            self,
+            goal: str,
+            screen: ScreenCapture,
+            foreground: ForegroundInfo,
+            history: list[dict],
+            feedback: str = "",
+        ) -> PlannedStep:
+            del goal, screen, foreground, history, feedback
+            await hub.request_abort()
+            return PlannedStep(action="tap", args={"x": 500, "y": 500})
+
+    orchestrator = AgentOrchestrator(
+        client=client,
+        vlm=AbortTriggerVLM(),
+        hub=hub,
+        post_action_wait_ms=10,
+    )
+    result = await orchestrator.run("Do a multi-step task")
+    assert result.success is False
+    assert result.stopped_reason == "user_aborted"

@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & Secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Debug outputs, captures & logs
+artifacts/
+captures/
+logs/
+*.log
+calibration_*.png
+screen_*.png
+screen_*.jpg
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

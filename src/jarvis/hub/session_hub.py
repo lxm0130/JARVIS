@@ -1,0 +1,235 @@
+"""Cross-loop-safe real-time Session Hub connecting Mobile PWA, AgentOrchestrator, and MCP tools."""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+from collections import deque
+from typing import Any, Literal
+
+from starlette.websockets import WebSocket
+
+from jarvis.hub.models import ApprovalItem, ChatMessage, HubSnapshot
+
+
+class SessionHub:
+    """Central interaction broker for chat messages, voice transcripts, approvals, and abort signals.
+
+    Safely bridges calls across event loops (e.g., MCP `stdio` running on the main thread
+    while the embedded Mobile PWA Hub's `uvicorn` server runs on a background thread).
+    """
+
+    def __init__(self, max_messages: int = 200) -> None:
+        self._messages: deque[ChatMessage] = deque(maxlen=max_messages)
+        self._unread_user_ids: deque[str] = deque()
+        self._msg_by_id: dict[str, ChatMessage] = {}
+        self._waiters: set[asyncio.Future[ChatMessage]] = set()
+
+        self._approvals: dict[str, ApprovalItem] = {}
+        self._approval_futures: dict[str, asyncio.Future[bool]] = {}
+
+        self._clients: dict[WebSocket, asyncio.AbstractEventLoop] = {}
+        self._running_goal: str | None = None
+        self._abort_requested: bool = False
+
+    @property
+    def abort_requested(self) -> bool:
+        return self._abort_requested
+
+    @property
+    def running_goal(self) -> str | None:
+        return self._running_goal
+
+    def snapshot(self) -> HubSnapshot:
+        pending = [item for item in self._approvals.values() if item.status == "pending"]
+        return HubSnapshot(
+            running_goal=self._running_goal,
+            abort_requested=self._abort_requested,
+            connected_clients=len(self._clients),
+            messages=list(self._messages),
+            pending_approvals=pending,
+        )
+
+    async def register_ws(self, ws: WebSocket) -> None:
+        loop = asyncio.get_running_loop()
+        self._clients[ws] = loop
+        await ws.send_json({"type": "snapshot", "data": self.snapshot().model_dump()})
+
+    def unregister_ws(self, ws: WebSocket) -> None:
+        self._clients.pop(ws, None)
+
+    async def _send_ws_safe(self, ws: WebSocket, event: dict[str, Any]) -> None:
+        try:
+            await ws.send_json(event)
+        except Exception:
+            self._clients.pop(ws, None)
+
+    async def broadcast(self, event: dict[str, Any]) -> None:
+        current_loop = asyncio.get_running_loop()
+        for ws, ws_loop in list(self._clients.items()):
+            if ws_loop.is_closed():
+                self._clients.pop(ws, None)
+                continue
+            if ws_loop is current_loop:
+                await self._send_ws_safe(ws, event)
+            else:
+                asyncio.run_coroutine_threadsafe(self._send_ws_safe(ws, event), ws_loop)
+
+    async def set_running_goal(self, goal: str | None) -> None:
+        self._running_goal = goal
+        if goal is not None:
+            self._abort_requested = False
+        await self.broadcast(
+            {
+                "type": "status",
+                "data": {
+                    "running_goal": self._running_goal,
+                    "abort_requested": self._abort_requested,
+                },
+            }
+        )
+
+    async def request_abort(self) -> None:
+        self._abort_requested = True
+        msg = self._append_message(
+            role="system",
+            text="已触发急停（Abort），正在中止当前任务。",
+            source="system",
+            kind="alert",
+        )
+        await self.broadcast({"type": "message", "data": msg.model_dump()})
+        await self.broadcast(
+            {
+                "type": "status",
+                "data": {
+                    "running_goal": self._running_goal,
+                    "abort_requested": True,
+                },
+            }
+        )
+
+    def clear_abort(self) -> None:
+        self._abort_requested = False
+
+    def _append_message(
+        self,
+        *,
+        role: Literal["user", "assistant", "system"],
+        text: str,
+        source: Literal["text", "voice", "system"] = "text",
+        kind: Literal["message", "step", "reply", "alert"] = "message",
+        metadata: dict[str, Any] | None = None,
+    ) -> ChatMessage:
+        msg = ChatMessage(
+            id=f"msg_{secrets.token_hex(6)}",
+            role=role,
+            text=text.strip(),
+            source=source,
+            kind=kind,
+            metadata=metadata or {},
+        )
+        self._messages.append(msg)
+        self._msg_by_id[msg.id] = msg
+        return msg
+
+    async def post_user_message(
+        self,
+        text: str,
+        *,
+        source: Literal["text", "voice"] = "text",
+    ) -> ChatMessage:
+        msg = self._append_message(role="user", text=text, source=source, kind="message")
+        self._unread_user_ids.append(msg.id)
+        for fut in list(self._waiters):
+            self._waiters.discard(fut)
+            if not fut.done():
+                fut.get_loop().call_soon_threadsafe(fut.set_result, msg)
+        await self.broadcast({"type": "message", "data": msg.model_dump()})
+        return msg
+
+    async def post_assistant_reply(
+        self,
+        text: str,
+        *,
+        kind: Literal["reply", "step", "alert"] = "reply",
+        metadata: dict[str, Any] | None = None,
+    ) -> ChatMessage:
+        role: Literal["assistant", "system"] = "system" if kind == "step" else "assistant"
+        msg = self._append_message(
+            role=role,
+            text=text,
+            source="system",
+            kind=kind,
+            metadata=metadata,
+        )
+        await self.broadcast({"type": "message", "data": msg.model_dump()})
+        return msg
+
+    def pop_unread_user_messages(self, *, mark_read: bool = True) -> list[ChatMessage]:
+        items: list[ChatMessage] = []
+        if mark_read:
+            while self._unread_user_ids:
+                mid = self._unread_user_ids.popleft()
+                if mid in self._msg_by_id:
+                    items.append(self._msg_by_id[mid])
+        else:
+            for mid in self._unread_user_ids:
+                if mid in self._msg_by_id:
+                    items.append(self._msg_by_id[mid])
+        return items
+
+    async def wait_for_user_message(self, timeout_seconds: float = 30.0) -> ChatMessage | None:
+        """Wait until the user sends an instruction from the phone interaction box."""
+        existing = self.pop_unread_user_messages(mark_read=True)
+        if existing:
+            return existing[-1]
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[ChatMessage] = loop.create_future()
+        self._waiters.add(fut)
+        try:
+            msg = await asyncio.wait_for(fut, timeout=timeout_seconds)
+            self.pop_unread_user_messages(mark_read=True)
+            return msg
+        except asyncio.TimeoutError:
+            self._waiters.discard(fut)
+            return None
+
+    async def request_approval(
+        self,
+        action: str,
+        args: dict[str, Any],
+        reason: str,
+        *,
+        approval_id: str | None = None,
+        timeout_seconds: float = 120.0,
+    ) -> bool:
+        """Push an interactive high-risk confirmation card to the phone UI and await response."""
+        aid = approval_id or f"hub_appr_{secrets.token_hex(6)}"
+        item = ApprovalItem(approval_id=aid, action=action, args=args, reason=reason, status="pending")
+        self._approvals[aid] = item
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[bool] = loop.create_future()
+        self._approval_futures[aid] = fut
+
+        await self.broadcast({"type": "approval_required", "data": item.model_dump()})
+        try:
+            approved = await asyncio.wait_for(fut, timeout=timeout_seconds)
+            return bool(approved)
+        except asyncio.TimeoutError:
+            item.status = "expired"
+            await self.broadcast({"type": "approval_resolved", "data": item.model_dump()})
+            return False
+        finally:
+            self._approval_futures.pop(aid, None)
+
+    async def resolve_approval(self, approval_id: str, approved: bool) -> ApprovalItem | None:
+        item = self._approvals.get(approval_id)
+        if item is None:
+            return None
+        item.status = "approved" if approved else "rejected"
+        fut = self._approval_futures.get(approval_id)
+        if fut is not None and not fut.done():
+            fut.get_loop().call_soon_threadsafe(fut.set_result, approved)
+        await self.broadcast({"type": "approval_resolved", "data": item.model_dump()})
+        return item

@@ -1,0 +1,88 @@
+# Safety Policy for JARVIS Android MCP Server & Agent Orchestrator
+# High-risk actions pause execution and require explicit human approval with a one-time approval_id.
+
+approval_ttl_seconds: 120
+
+limits:
+  max_steps: 25
+  stuck_threshold: 3
+  min_dhash_diff: 3
+  swipe_min_duration_ms: 50
+  swipe_max_duration_ms: 3000
+  max_text_length: 500
+
+# Packages / Activities where interactive actions require human confirmation
+sensitive_packages:
+  - com.eg.android.AlipayGphone
+  - com.unionpay
+  - com.android.packageinstaller
+  - com.google.android.packageinstaller
+  - com.android.permissioncontroller
+  - com.google.android.permissioncontroller
+  - com.topjohnwu.magisk
+  - me.weishu.kernelsu
+  - me.bmax.apatch
+
+sensitive_activity_patterns:
+  - "(?i)wallet"
+  - "(?i)pay"
+  - "(?i)cashier"
+  - "(?i)transfer"
+  - "(?i)checkout"
+  - "(?i)grantpermissions"
+  - "(?i)uninstall"
+  - "(?i)deviceadmin"
+  - "(?i)password"
+  - "(?i)biometric"
+
+# Keywords checked in input_text, start_activity URI, and VLM intent/thought summary
+sensitive_keywords:
+  - 支付
+  - 转账
+  - 付款
+  - 确认付款
+  - 密码
+  - 验证码
+  - 删除
+  - 清空
+  - 卸载
+  - 授权
+  - 允许全部
+  - 发送
+  - 提交订单
+  - pay
+  - payment
+  - transfer
+  - checkout
+  - delete
+  - uninstall
+  - password
+  - send message
+
+# URI schemes or intents that always require confirmation
+sensitive_uri_patterns:
+  - "^alipays://"
+  - "^weixin://wxpay"
+  - "^tel:"
+  - "^sms:"
+  - "^smsto:"
+  - "^mailto:"
+
+# Allowed Android KeyCodes (anything outside this whitelist is rejected)
+allowed_keycodes:
+  - HOME
+  - BACK
+  - ENTER
+  - DEL
+  - APP_SWITCH
+  - PASTE
+  - TAB
+  - ESCAPE
+  - VOLUME_UP
+  - VOLUME_DOWN
+  - MEDIA_PLAY_PAUSE
+  - DPAD_UP
+  - DPAD_DOWN
+  - DPAD_LEFT
+  - DPAD_RIGHT
+  - DPAD_CENTER
