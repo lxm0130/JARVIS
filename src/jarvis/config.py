@@ -41,7 +41,10 @@ class JarvisSettings(BaseSettings):
     hub_host: str = "127.0.0.1"
     hub_port: int = Field(default=8765, ge=1024, le=65535)
 
-    # Brain layer (OpenAI / OpenRouter compatible)
+    # Brain layer: "openai" (OpenAI/OpenRouter API) or "agy" (Google Antigravity CLI headless)
+    brain_backend: Literal["openai", "agy"] = "openai"
+    agy_command: str = "agy"
+    agy_timeout_seconds: float = Field(default=180.0, ge=15.0, le=900.0)
     vlm_base_url: str = "https://openrouter.ai/api/v1"
     vlm_api_key: str = ""
     vlm_model: str = "openai/gpt-4o-mini"

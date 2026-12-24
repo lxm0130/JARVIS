@@ -1,5 +1,5 @@
 [Unit]
-Description=JARVIS Root Android Atomic Control MCP Server & Mobile PWA Hub
+Description=JARVIS Root Android Atomic Control MCP Server, Mobile PWA Hub & Brain Worker
 After=network-online.target tailscaled.service
 Wants=network-online.target tailscaled.service
 
@@ -7,6 +7,8 @@ Wants=network-online.target tailscaled.service
 Type=simple
 User=__USER__
 WorkingDirectory=__WORKDIR__
+Environment="HOME=__HOME__"
+Environment="PATH=__HOME__/.local/bin:__WORKDIR__/.venv/bin:/usr/local/bin:/usr/bin:/bin"
 EnvironmentFile=__WORKDIR__/.env
 ExecStart=__WORKDIR__/.venv/bin/jarvis serve --driver adb --transport streamable-http --with-agent
 Restart=always

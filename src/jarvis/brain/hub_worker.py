@@ -1,4 +1,4 @@
-"""Background Agent worker attached to SessionHub for standalone Method B + Phone PWA mode."""
+"""Background Agent worker attached to SessionHub supporting both OpenAI VLM and Antigravity CLI (`agy`)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from typing import Any
 from starlette.applications import Starlette
 
 from jarvis.brain.agent import AgentOrchestrator
+from jarvis.brain.agy_runner import AgyCliRunner
+from jarvis.brain.fast_path import FastPathRouter
 from jarvis.brain.mcp_client import InProcessControlClient
 from jarvis.brain.vlm_provider import OpenAICompatibleVLMProvider
 from jarvis.config import JarvisSettings
@@ -32,9 +34,19 @@ def start_hub_agent_worker(
             base_url=settings.vlm_base_url,
             timeout=settings.vlm_timeout_seconds,
         )
-        if settings.vlm_api_key
+        if settings.brain_backend == "openai" and settings.vlm_api_key
         else None
     )
+    agy_runner = (
+        AgyCliRunner(
+            command=settings.agy_command,
+            timeout_seconds=settings.agy_timeout_seconds,
+            hub=hub,
+        )
+        if settings.brain_backend == "agy"
+        else None
+    )
+    fast_path = FastPathRouter()
 
     async def _worker_loop() -> None:
         client = InProcessControlClient(service)
@@ -53,7 +65,14 @@ def start_hub_agent_worker(
             if msg is None:
                 continue
             try:
-                await orchestrator.run(msg.text)
+                if agy_runner is not None:
+                    # Keep sub-second Fast-Path even when using Antigravity CLI backend
+                    if settings.enable_fast_path and fast_path.match(msg.text) is not None:
+                        await orchestrator.run(msg.text)
+                    else:
+                        await agy_runner.run(msg.text)
+                else:
+                    await orchestrator.run(msg.text)
             except Exception as exc:
                 await hub.post_assistant_reply(f"执行出错：{exc}", kind="alert")
 
