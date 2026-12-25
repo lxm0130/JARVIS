@@ -23,6 +23,9 @@ class RootAction(str, Enum):
     CHECK_ROOT_ID = "check_root_id"
     GET_SELINUX_MODE = "get_selinux_mode"
     SCREENCAP_PNG = "screencap_png"
+    DISPLAY_SIZE = "display_size"
+    DISPLAY_INPUT = "display_input"
+    LOCAL_VIDEO_PIPE = "local_video_pipe"
     SCREENRECORD_H264 = "screenrecord_h264"
     DUMPSYS_TOP_ACTIVITY = "dumpsys_top_activity"
     INPUT_TAP = "input_tap"
@@ -94,12 +97,33 @@ class RootExecutor:
         if action == RootAction.CHECK_ROOT_ID:
             return "id"
 
+        if action == RootAction.DISPLAY_SIZE:
+            return "/system/bin/wm size"
+        if action == RootAction.DISPLAY_INPUT:
+            return "/system/bin/dumpsys input"
+
         if action == RootAction.GET_SELINUX_MODE:
             return "getenforce"
 
         if action == RootAction.SCREENCAP_PNG:
             # Disable PTY ONLCR (\n -> \r\n) translation under Magisk/KernelSU su and stream PNG to stdout
             return "stty -onlcr 2>/dev/null; screencap -p"
+
+        if action == RootAction.LOCAL_VIDEO_PIPE:
+            # A Termux uid cannot signal a root-owned recorder. The fixed supervisor
+            # owns exactly its own child; stdin carries EOF/stop, never a command.
+            time_limit = self._require_int_range(params.get("time_limit", 15), "time_limit", 5, 180)
+            record = self.build_remote_command(
+                RootAction.SCREENRECORD_H264, **{**params, "time_limit": time_limit}
+            )
+            return (
+                f"{record} </dev/null & child=$!; "
+                f"exec >/dev/null; read -r -t {time_limit} unused; "
+                'kill -INT "$child" 2>/dev/null; '
+                'i=0; while kill -0 "$child" 2>/dev/null && [ "$i" -lt 10 ]; '
+                'do sleep 0.1; i=$((i+1)); done; '
+                'kill -KILL "$child" 2>/dev/null; wait "$child" 2>/dev/null'
+            )
 
         if action == RootAction.SCREENRECORD_H264:
             width = self._require_int_range(params.get("width"), "width", 128, 4096)
@@ -322,6 +346,9 @@ class LocalRootExecutor(RootExecutor):
 
     def run_readonly_adb_query(self, query_args: list[str], timeout: float = 10.0) -> CommandResult:
         key = tuple(query_args)
+        if self.use_root and key in (("shell", "wm", "size"), ("shell", "dumpsys", "input")):
+            action = RootAction.DISPLAY_SIZE if key[1] == "wm" else RootAction.DISPLAY_INPUT
+            return self._run_with_tcp_retry(self.build_host_argv(action), timeout)
         local_argv = self._LOCAL_READONLY_QUERIES.get(key)
         if local_argv is None:
             raise RootSecurityError(f"Read-only local query not in whitelist: {query_args!r}")

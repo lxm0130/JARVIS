@@ -164,3 +164,35 @@ async def test_mcp_server_guarded_over_on_device_daemon() -> None:
     approved = await service.tap(500, 800, intent_summary="Confirm transfer", approval_id=approval_id)
     assert approved["ok"] is True
     assert approved["status"] == "executed"
+
+
+def test_daemon_health_reports_vision_status() -> None:
+    from jarvis.executor.mobile_vision import MobileVisionDriver
+
+    token = "daemon-vision-health-token-1234567890"
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Default snapshot/mock driver reports minimal snapshot vision payload
+    snap_app = build_daemon_app(MockDriver(MockDeviceState()), auth_token=token, host="127.0.0.1")
+    snap_client = TestClient(snap_app)
+    snap_resp = snap_client.get("/v1/health", headers=headers)
+    assert snap_resp.status_code == 200
+    assert snap_resp.json()["vision"] == {"mode": "snapshot"}
+
+    # MobileVisionDriver reports full sanitized vision metrics without starting capture on boot
+    mobile = MobileVisionDriver(
+        LocalRootExecutor(already_root=False),
+        JarvisSettings(vision_mode="hybrid", vision_keyframe_filter=True),
+    )
+    hybrid_app = build_daemon_app(mobile, auth_token=token, host="127.0.0.1")
+    with TestClient(hybrid_app) as hybrid_client:
+        resp = hybrid_client.get("/v1/health", headers=headers)
+        assert resp.status_code == 200
+        vision = resp.json()["vision"]
+        assert vision["mode"] == "hybrid"
+        assert vision["started"] is False
+        assert vision["live"] is False
+        assert vision["keyframe_filter"] is True
+        assert vision["keyframes"] == 0
+        assert vision["duplicates"] == 0
+        assert vision["fallback"] == 0

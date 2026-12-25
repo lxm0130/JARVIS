@@ -28,6 +28,12 @@ case "${1:-help}" in
     "$python" -m jarvis.cli serve --help >/dev/null
     "$python" "$root/deploy/standalone.py" init
     ;;
+  vision-install)
+    [[ -x "$python" && $(uname -o) == Android ]] || { echo "Run install on Termux first"; exit 1; }
+    command -v ffmpeg >/dev/null || pkg install -y ffmpeg
+    ffmpeg -version | sed -n '1p'
+    echo "Set JARVIS_VISION_MODE=hybrid in $state/.env and restart when idle."
+    ;;
   cli-install)
     [[ -x "$python" && $(uname -o) == Android && $(uname -m) == aarch64 ]] || {
       echo "Requires installed JARVIS on ARM64 Termux"; exit 1; }
@@ -70,5 +76,5 @@ case "${1:-help}" in
     [[ -x "$python" ]] || { echo "Run install first"; exit 1; }
     exec "$python" "$root/deploy/standalone.py" "$1"
     ;;
-  *) echo "bash deploy/termux.sh install|cli-install|start|stop|restart|status|check|boot-on|boot-off"; exit 2 ;;
+  *) echo "bash deploy/termux.sh install|cli-install|vision-install|start|stop|restart|status|check|boot-on|boot-off"; exit 2 ;;
 esac

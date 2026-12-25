@@ -27,6 +27,10 @@ class JarvisSettings(BaseSettings):
     prefer_silent_capture: bool = True
     screen_max_dim: int = Field(default=1280, ge=256, le=4096)
     screen_quality: int = Field(default=80, ge=30, le=95)
+    vision_mode: Literal["snapshot", "hybrid", "stream"] = "snapshot"
+    vision_idle_seconds: float = Field(default=10, ge=1, le=120)
+    vision_burst_seconds: float = Field(default=3, ge=0.1, le=30)
+    vision_keyframe_filter: bool = True
     frame_stream_mode: Literal["off", "scrcpy", "screenrecord"] = "off"
     scrcpy_server_path: str = ""
     scrcpy_server_version: str = "2.7"

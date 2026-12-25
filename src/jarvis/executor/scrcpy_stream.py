@@ -21,7 +21,12 @@ from pathlib import Path
 from typing import Literal
 
 from jarvis.executor.frame_stream import FrameStreamProvider
-from jarvis.executor.root_executor import RootAction, RootExecutor, RootSecurityError
+from jarvis.executor.root_executor import (
+    LocalRootExecutor,
+    RootAction,
+    RootExecutor,
+    RootSecurityError,
+)
 from jarvis.models.screen import ScreenCapture
 
 StreamMode = Literal["scrcpy", "screenrecord"]
@@ -103,6 +108,7 @@ class ScrcpyFrameStream(FrameStreamProvider):
         mode: StreamMode = "screenrecord",
         max_size: int = 1280,
         max_fps: int = 15,
+        sample_mjpeg: bool = False,
         bit_rate: int = 4_000_000,
         jpeg_quality: int = 5,
         scrcpy_server_path: str = "",
@@ -129,6 +135,8 @@ class ScrcpyFrameStream(FrameStreamProvider):
         self.mode = mode
         self.max_size = max_size
         self.max_fps = max_fps
+        self.sample_mjpeg = sample_mjpeg
+        self._local_pipe = isinstance(executor, LocalRootExecutor) and sample_mjpeg
         self.bit_rate = bit_rate
         self.jpeg_quality = max(2, min(31, jpeg_quality))
         self.scrcpy_server_path = scrcpy_server_path
@@ -161,12 +169,12 @@ class ScrcpyFrameStream(FrameStreamProvider):
         if self.mode == "screenrecord":
             w, h = compute_even_scaled_size(width, height, self.max_size)
             return self.executor.build_host_argv(
-                RootAction.SCREENRECORD_H264,
+                RootAction.LOCAL_VIDEO_PIPE if self._local_pipe else RootAction.SCREENRECORD_H264,
                 binary_stdout=True,
                 width=w,
                 height=h,
                 bit_rate=self.bit_rate,
-                time_limit=180,
+                time_limit=15 if self._local_pipe else 180,
             )
 
         # Video-only scrcpy-server invocation: audio=false, control=false, raw_stream=true
@@ -197,9 +205,9 @@ class ScrcpyFrameStream(FrameStreamProvider):
             "-loglevel",
             "error",
             "-probesize",
-            "32768",
+            "32" if self._local_pipe else "32768",
             "-analyzeduration",
-            "100000",
+            "1" if self._local_pipe else "100000",
             "-flags",
             "low_delay",
             "-f",
@@ -246,19 +254,31 @@ class ScrcpyFrameStream(FrameStreamProvider):
     async def _terminate_procs(self) -> None:
         procs = list(self._active_procs)
         self._active_procs.clear()
-        for proc in procs:
+        for i, proc in enumerate(procs):
+            if i == 0 and self._local_pipe:
+                if proc.stdin is not None:
+                    with contextlib.suppress(Exception):
+                        proc.stdin.write(b"stop\n")
+                        await asyncio.wait_for(proc.stdin.drain(), timeout=0.3)
+                    with contextlib.suppress(OSError):
+                        proc.stdin.close()
+            else:
+                if proc.stdin is not None:
+                    with contextlib.suppress(OSError):
+                        proc.stdin.close()
+                if proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        proc.terminate()
+        for i, proc in enumerate(procs):
             if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.terminate()
-        for proc in procs:
-            if proc.returncode is None:
+                wait_timeout = 1.8 if (i == 0 and self._local_pipe) else 0.4
                 try:
-                    await asyncio.wait_for(proc.wait(), timeout=1.5)
+                    await asyncio.wait_for(proc.wait(), timeout=wait_timeout)
                 except asyncio.TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
                         proc.kill()
                     with contextlib.suppress(Exception):
-                        await proc.wait()
+                        await asyncio.wait_for(proc.wait(), timeout=1.0)
 
     async def _open_default_mjpeg_stream(self) -> AsyncIterator[bytes]:
         await self._push_scrcpy_server_if_needed()
@@ -272,14 +292,16 @@ class ScrcpyFrameStream(FrameStreamProvider):
 
         producer = await asyncio.create_subprocess_exec(
             *producer_argv,
+            stdin=asyncio.subprocess.PIPE if self._local_pipe else None,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
+        self._active_procs = [producer]
         decoder = await asyncio.create_subprocess_exec(
             *ffmpeg_argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
         self._active_procs = [producer, decoder]
 
@@ -321,28 +343,92 @@ class ScrcpyFrameStream(FrameStreamProvider):
         extractor = MJPEGFrameExtractor()
 
         while self._running:
+            next_sample = 0.0
             session_frames = 0
             extractor.reset()
+            byte_stream: AsyncIterator[bytes] | None = None
+            next_chunk_task: asyncio.Task[bytes] | None = None
             try:
                 factory = self._stream_factory or self._open_default_mjpeg_stream
                 byte_stream = await factory()
                 self._connected = True
                 self.last_error = ""
 
-                async for chunk in byte_stream:
-                    if not self._running:
-                        break
-                    for jpeg_bytes in extractor.feed(chunk):
-                        capture = await self._decode_frame(jpeg_bytes, self.backend_name)
+                it = byte_stream.__aiter__()
+                pending_jpeg: bytes | None = None
+                min_interval = 1.0 / self.max_fps
+
+                while self._running:
+                    if next_chunk_task is None:
+                        next_chunk_task = asyncio.create_task(it.__anext__())
+
+                    timeout: float | None = None
+                    if pending_jpeg is not None:
+                        timeout = max(0.0, next_sample - asyncio.get_running_loop().time())
+
+                    done, _ = await asyncio.wait({next_chunk_task}, timeout=timeout)
+                    if not done:
+                        # Trailing-edge flush: never lose the final settled frame when UI stops moving
+                        assert pending_jpeg is not None
+                        jpeg_to_decode = pending_jpeg
+                        pending_jpeg = None
+                        next_sample = asyncio.get_running_loop().time() + min_interval
+                        capture = await self._decode_frame(jpeg_to_decode, self.backend_name)
                         await on_frame(capture)
                         session_frames += 1
                         self.frames_decoded += 1
+                        continue
+
+                    try:
+                        chunk = next_chunk_task.result()
+                    except StopAsyncIteration:
+                        if pending_jpeg is not None and self._running:
+                            capture = await self._decode_frame(pending_jpeg, self.backend_name)
+                            await on_frame(capture)
+                            session_frames += 1
+                            self.frames_decoded += 1
+                            pending_jpeg = None
+                        break
+                    finally:
+                        next_chunk_task = None
+
+                    frames = extractor.feed(chunk)
+                    if not frames:
+                        continue
+
+                    if not self.sample_mjpeg:
+                        for jpeg_bytes in frames:
+                            capture = await self._decode_frame(jpeg_bytes, self.backend_name)
+                            await on_frame(capture)
+                            session_frames += 1
+                            self.frames_decoded += 1
+                    else:
+                        latest_jpeg = frames[-1]
+                        now = asyncio.get_running_loop().time()
+                        if now >= next_sample:
+                            pending_jpeg = None
+                            next_sample = now + min_interval
+                            capture = await self._decode_frame(latest_jpeg, self.backend_name)
+                            await on_frame(capture)
+                            session_frames += 1
+                            self.frames_decoded += 1
+                        else:
+                            pending_jpeg = latest_jpeg
             except asyncio.CancelledError:
                 break
             except Exception as exc:
                 self.last_error = str(exc)
             finally:
                 self._connected = False
+                if next_chunk_task is not None and not next_chunk_task.done():
+                    next_chunk_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration, Exception):
+                        await next_chunk_task
+                if byte_stream is not None:
+                    aclose = getattr(byte_stream, "aclose", None)
+                    if callable(aclose):
+                        with contextlib.suppress(Exception):
+                            await aclose()
                 await self._terminate_procs()
 
             if not self._running:

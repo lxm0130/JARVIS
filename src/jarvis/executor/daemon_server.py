@@ -18,9 +18,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
+from jarvis.config import JarvisSettings
 from jarvis.executor.adb_driver import AdbRootDriver
 from jarvis.executor.base import DeviceDriver
 from jarvis.executor.coords import CoordinateOutOfBoundsError
+from jarvis.executor.mobile_vision import MobileVisionDriver
 from jarvis.executor.mock_driver import MockDriver
 from jarvis.executor.root_executor import LocalRootExecutor, RootSecurityError
 from jarvis.mcp_server.auth import BearerAuthMiddleware, validate_network_binding
@@ -56,7 +58,19 @@ def build_daemon_app(
     validate_network_binding(host, auth_token)
 
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "service": "jarvis-device-daemon", "mode": "on_device"})
+        status = (
+            driver.vision_status()
+            if isinstance(driver, MobileVisionDriver)
+            else {"mode": "snapshot"}
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "service": "jarvis-device-daemon",
+                "mode": "on_device",
+                "vision": status,
+            }
+        )
 
     async def get_screen(request: Request) -> JSONResponse:
         allow_cached = request.query_params.get("allow_cached", "false").lower() == "true"
@@ -178,6 +192,7 @@ def create_local_driver(
     screen_max_dim: int = 1280,
     screen_quality: int = 80,
     min_dhash_diff: int = 3,
+    vision: JarvisSettings | None = None,
 ) -> DeviceDriver:
     """Create a local on-device Root driver (no ADB) or Mock driver for daemon testing."""
     if mode == "mock":
@@ -187,6 +202,15 @@ def create_local_driver(
         already_root=already_root,
         su_path=su_path,
     )
+    if vision and vision.vision_mode != "snapshot":
+        return MobileVisionDriver(
+            executor,
+            vision,
+            screen_max_dim=screen_max_dim,
+            screen_quality=screen_quality,
+            prefer_silent_capture=use_root,
+            min_dhash_diff=vision.min_dhash_diff,
+        )
     return AdbRootDriver(
         executor=executor,
         screen_max_dim=screen_max_dim,
@@ -201,6 +225,7 @@ def run_daemon_server(
     host: str = "127.0.0.1",
     port: int = 9009,
     auth_token: str = "",
+    vision: JarvisSettings | None = None,
     driver_mode: Literal["local", "mock"] = "local",
     use_root: bool = True,
     screen_max_dim: int = 1280,
@@ -208,6 +233,7 @@ def run_daemon_server(
 ) -> None:
     """Run the on-device atomic control daemon over HTTP (intended for Tailscale IP binding)."""
     driver = create_local_driver(
+        vision=vision,
         mode=driver_mode,
         use_root=use_root,
         screen_max_dim=screen_max_dim,

@@ -229,6 +229,7 @@ def daemon(
         host=host,
         port=port,
         auth_token=resolved_token,
+        vision=settings,
         driver_mode=driver,  # type: ignore[arg-type]
         use_root=use_root,
         screen_max_dim=screen_max_dim or settings.screen_max_dim,

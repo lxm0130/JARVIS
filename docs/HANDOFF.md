@@ -2,9 +2,18 @@
 
 > **Last updated**: 2026-12-25  
 > **Repository**: https://github.com/lxm0130/JARVIS (`main` branch)  
-> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**58/58 passed**, 0 warnings) | `android-overlay` (`testDebugUnitTest`, `assembleDebug`, `assembleRelease` R8 **1.94 MB**)
+> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**72/72 passed**, 0 warnings) | `android-overlay` (`testDebugUnitTest`, `assembleDebug`, `assembleRelease` R8 **1.94 MB**)
 
 ---
+
+## Termux vision engine — current handoff (read first)
+
+See [VISION_ENGINE.md](VISION_ENGINE.md) for the complete handoff separating **implemented Termux backend/executor features** from the **planned Android capsule Vision Engine settings UI (design only, not shipped yet)**:
+- **Implemented & live-verified on Sony XQ-FS72 (Android 16, Termux non-root UID `u0_a923`, FFmpeg 9.1, non-sensitive System Settings page, stats-only with zero images saved)**:
+  - On-demand `MobileVisionDriver` (`snapshot` / `hybrid` / `stream`, default `snapshot` for backward compatibility), `JARVIS_VISION_KEYFRAME_FILTER` toggle, trailing-edge coalescing for rate-limited MJPEG sampling, `RootAction.LOCAL_VIDEO_PIPE` whitelisted supervisor with synchronized `time_limit` and `SIGINT` → `SIGKILL` fallback, fast `ffmpeg` decoder teardown, and sanitized `GET /v1/health` `vision` status.
+  - Live stats sample: first shot L1 (**261.4 ms**), 17.38 s continuous scroll crossing the 15 s segment rollover (**32/32** L2 hits, P50 **12.9 ms** / P95 **61.2 ms**, `provider_reconnects=1`, **127** keyframes / **121** duplicates filtered, `wait_for_screen_settle` **120.5–356.4 ms**), idle 10 s auto-shutdown verified **0** `screenrecord` and **0** `ffmpeg` processes remaining, `SELinux=Enforcing`.
+- **Design only (not yet implemented in `android-overlay/`)**: Capsule Vision Engine settings screen (`15 FPS`, `1280 px`, `80%`, keyframe filter toggle, `10 s` idle shutdown, always-on fallback, Hub-proxied config/status REST API).
+- The historical PC/ADB L2 numbers below are **not** on-device Termux measurements.
 
 ## 1. Completed Architecture & Milestones (Live-Verified)
 

@@ -112,3 +112,27 @@ HOME="$root/agy-home" "$root/bin/agy" login --no-browser
 ~~~
 
 CLI 模式仍依赖网络和对应账号的可用额度。Codex 使用临时只读工作目录，在本次运行中关闭 shell_tool，与 Agy 均只对 jarvis-android 的读取前台、截图、等待画面稳定、按键、启动应用五项工具配置会话级非交互权限。手机 MCP 导航仅允许 HOME、BACK 和应用包名，拒绝任意组件、深链和其他按键；命中 SafetyGuard 时必须通过手机确认。其他工具仍可能需要额外交互审批。遇到审批取消，先确认手机实际状态，不要反复执行。Agy 使用独立 HOME 与 --sandbox，运行任务时临时写入私有 MCP 连接配置，正常退出时删除。切勿分享该目录。登录成功并不保证所有模型、工具或付费权限可用。
+
+## 智能混合视觉引擎（可选，L2 帧流 + 关键帧筛选）
+
+默认保持 `JARVIS_VISION_MODE=snapshot`（原 L1 截屏）。如需在手机独立模式下启用按需 L2 视频流与智能关键帧去重，先安装 Termux `ffmpeg`：
+
+~~~bash
+cd ~/JARVIS
+bash deploy/termux.sh vision-install
+~~~
+
+然后在 `~/.local/state/jarvis/.env` 按需配置并执行 `bash deploy/termux.sh restart`：
+
+~~~ini
+JARVIS_VISION_MODE=hybrid
+JARVIS_VISION_KEYFRAME_FILTER=true
+JARVIS_VISION_IDLE_SECONDS=10
+JARVIS_VISION_BURST_SECONDS=3
+JARVIS_STREAM_MAX_FPS=15
+JARVIS_SCREEN_MAX_DIM=1280
+JARVIS_SCREEN_QUALITY=80
+~~~
+
+- **按需启动、空闲关闭**：启动服务时不后台录屏；`hybrid` 模式下单次截图走 L1，3 秒内连续需求或 `wait_for_screen_settle` 启动 L2，空闲 10 秒后自动停止 `screenrecord` 与 `ffmpeg`，断流或帧超时自动回退 L1。
+- **详细实现、实机统计与胶囊视觉设置页设计（尚未在 APK 中实现）**：见 [docs/VISION_ENGINE.md](../docs/VISION_ENGINE.md)。

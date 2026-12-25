@@ -139,7 +139,10 @@ def test_root_executor_screenrecord_whitelist_and_scrcpy_argv() -> None:
         bit_rate=4_000_000,
         time_limit=180,
     )
-    assert "screenrecord --output-format=h264 --size 540x1170 --bit-rate 4000000 --time-limit 180 -" in cmd
+    assert (
+        "screenrecord --output-format=h264 --size 540x1170 --bit-rate 4000000 --time-limit 180 -"
+        in cmd
+    )
     assert "stty -onlcr" in cmd
 
     with pytest.raises(RootSecurityError):
@@ -337,7 +340,9 @@ async def test_scrcpy_stream_reconnects_and_adb_driver_falls_back() -> None:
                 return CommandResult(0, png_bytes, b"")
             return CommandResult(0, b"", b"")
 
-        def run_readonly_adb_query(self, query_args: list[str], timeout: float = 10.0) -> CommandResult:
+        def run_readonly_adb_query(
+            self, query_args: list[str], timeout: float = 10.0
+        ) -> CommandResult:
             del timeout
             if query_args == ["shell", "wm", "size"]:
                 return CommandResult(0, b"Physical size: 1080x2160\n", b"")
@@ -394,3 +399,225 @@ async def test_scrcpy_stream_reconnects_and_adb_driver_falls_back() -> None:
         assert live_screen.physical_height == 2160
     finally:
         await driver.stop()
+
+
+async def test_mobile_vision_hybrid_idle_and_loss(monkeypatch):
+    from jarvis.config import JarvisSettings
+    from jarvis.executor.mobile_vision import MobileVisionDriver
+    from jarvis.executor.root_executor import LocalRootExecutor
+
+    provider = FakeStreamProvider()
+    driver = MobileVisionDriver(
+        LocalRootExecutor(), JarvisSettings(vision_mode="hybrid"), provider=provider
+    )
+    driver.idle = 0.06
+
+    async def fallback():
+        return _make_capture(1, "root_screencap_pipe")
+
+    monkeypatch.setattr(driver.frame_buffer, "_capture_fn", fallback)
+    await driver.start()
+    assert not driver.vision_status()["started"]
+    assert (await driver.get_screen()).capture_backend == "root_screencap_pipe"
+    assert not provider.is_connected
+    async with driver.demand():
+        assert provider.is_connected
+        await provider.emit(_make_capture(2))
+        await provider.emit(_make_capture(2))
+        assert driver.vision_status()["duplicates"] == 1
+        assert driver.vision_status()["keyframes"] == 1
+        await provider.emit(_make_capture(3))
+        assert driver.vision_status()["keyframes"] == 2
+        assert (await driver.get_screen(allow_cached=True)).dhash == _make_capture(3).dhash
+        await asyncio.sleep(0.09)
+        assert provider.is_connected
+        provider.set_connected(False)
+        assert (await driver.get_screen()).capture_backend == "root_screencap_pipe"
+    await asyncio.sleep(0.09)
+    assert not driver.vision_status()["started"]
+    assert driver.vision_status()["fallback"] == 1
+    assert driver.frame_buffer.latest is None
+    await driver.stop()
+
+
+async def test_mobile_heartbeat_geometry_and_missing_decoder(monkeypatch):
+    from jarvis.config import JarvisSettings
+    from jarvis.executor.daemon_server import create_local_driver
+    from jarvis.executor.mobile_vision import MobileVisionDriver
+    from jarvis.executor.root_executor import LocalRootExecutor
+
+    monkeypatch.setattr("jarvis.executor.mobile_vision.shutil.which", lambda _: None)
+    driver = create_local_driver(vision=JarvisSettings(vision_mode="stream"))
+    assert not driver.vision_status()["available"]
+    assert type(create_local_driver(vision=JarvisSettings(vision_mode="snapshot"))) is AdbRootDriver
+    provider = FakeStreamProvider()
+    driver = MobileVisionDriver(
+        LocalRootExecutor(), JarvisSettings(vision_mode="stream"), provider=provider
+    )
+    async with driver.demand():
+        assert provider.is_connected
+        f = _make_capture(2)
+        await provider.emit(f)
+        await provider.emit(f.model_copy(update={"rotation": 90}))
+        assert driver.vision_status()["keyframes"] == 2
+        driver.frame_buffer._heartbeat = 0.01
+        await asyncio.sleep(0.02)
+        await provider.emit(f.model_copy(update={"rotation": 90}))
+        assert driver.vision_status()["keyframes"] == 3
+    await driver.stop()
+    assert not provider.is_connected
+
+
+def test_local_video_uses_only_validated_root_actions():
+    from jarvis.executor.root_executor import LocalRootExecutor
+
+    ex = LocalRootExecutor(already_root=False)
+    stream = ScrcpyFrameStream(ex, None, sample_mjpeg=True)
+    argv = stream.build_producer_argv(1080, 2340)
+    assert argv[:2] == ["su", "-c"]
+    assert "--time-limit 15" in argv[2] and "read -r -t 15" in argv[2]
+    assert "child=$!" in argv[2] and "kill -KILL" in argv[2]
+    assert "eval" not in argv[2]
+
+    custom_argv = ex.build_host_argv(
+        RootAction.LOCAL_VIDEO_PIPE, width=544, height=1184, time_limit=25
+    )
+    assert "--time-limit 25" in custom_argv[2] and "read -r -t 25" in custom_argv[2]
+
+    with pytest.raises(RootSecurityError):
+        ex.build_host_argv(RootAction.LOCAL_VIDEO_PIPE, width="128;id", height=640)
+    with pytest.raises(RootSecurityError):
+        ex.build_host_argv(RootAction.LOCAL_VIDEO_PIPE, width=544, height=1184, time_limit=999)
+
+
+async def test_sample_mjpeg_trailing_edge_flushes_final_settled_frame() -> None:
+    """Rate-limited MJPEG sampling must flush the final settled frame when damage stops."""
+    from jarvis.executor.root_executor import LocalRootExecutor
+
+    j1 = _make_jpeg_bytes(1)
+    j2 = _make_jpeg_bytes(2)
+    j3 = _make_jpeg_bytes(4)
+    decoded_dhashes: list[str] = []
+
+    async def _decode(data: bytes, backend: str) -> ScreenCapture:
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+        return ScreenCapture(
+            image_base64=base64.b64encode(data).decode("ascii"),
+            mime_type="image/jpeg",
+            physical_width=1080,
+            physical_height=2160,
+            scaled_width=img.size[0],
+            scaled_height=img.size[1],
+            scale_x=img.size[0] / 1080,
+            scale_y=img.size[1] / 2160,
+            rotation=0,
+            dhash=compute_dhash(img),
+            capture_backend=backend,
+        )
+
+    async def _burst_then_idle_stream() -> AsyncIterator[bytes]:
+        async def _gen() -> AsyncIterator[bytes]:
+            yield j1
+            await asyncio.sleep(0.005)
+            yield j2
+            await asyncio.sleep(0.005)
+            yield j3
+            # Screen stops changing; keep stream open without further damage frames
+            await asyncio.sleep(2.0)
+
+        return _gen()
+
+    async def _on_frame(frame: ScreenCapture) -> None:
+        decoded_dhashes.append(frame.dhash)
+
+    expected_d1 = (await _decode(j1, "screenrecord_h264")).dhash
+    expected_d3 = (await _decode(j3, "screenrecord_h264")).dhash
+
+    stream = ScrcpyFrameStream(
+        LocalRootExecutor(already_root=False),
+        _decode,
+        mode="screenrecord",
+        max_fps=10,  # 100 ms sample interval
+        sample_mjpeg=True,
+        stream_factory=_burst_then_idle_stream,
+    )
+    await stream.start(_on_frame)
+    try:
+        for _ in range(40):
+            if len(decoded_dhashes) >= 2:
+                break
+            await asyncio.sleep(0.015)
+        assert decoded_dhashes == [expected_d1, expected_d3]
+    finally:
+        await stream.stop()
+
+
+async def test_mobile_vision_keyframe_filter_toggle_and_settle(monkeypatch) -> None:
+    from jarvis.config import JarvisSettings
+    from jarvis.executor.mobile_vision import MobileVisionDriver
+    from jarvis.executor.root_executor import LocalRootExecutor
+
+    # 1. With keyframe_filter=False, duplicates are kept and on-demand semantics stay intact
+    provider_off = FakeStreamProvider(backend="screenrecord_h264")
+    driver_off = MobileVisionDriver(
+        LocalRootExecutor(),
+        JarvisSettings(vision_mode="hybrid", vision_keyframe_filter=False),
+        provider=provider_off,
+    )
+    driver_off.idle = 0.05
+
+    async def _l1_fallback() -> ScreenCapture:
+        return _make_capture(0, backend="root_screencap_pipe")
+
+    monkeypatch.setattr(driver_off.frame_buffer, "_capture_fn", _l1_fallback)
+    await driver_off.start()
+    first = await driver_off.get_screen()
+    assert first.capture_backend == "root_screencap_pipe"
+    assert driver_off.vision_status()["fallback"] == 0
+    assert driver_off.vision_status()["keyframe_filter"] is False
+
+    async with driver_off.demand():
+        assert provider_off.is_connected
+        await provider_off.emit(_make_capture(2, backend="screenrecord_h264"))
+        await provider_off.emit(_make_capture(2, backend="screenrecord_h264"))
+        assert driver_off.vision_status()["keyframes"] == 2
+        assert driver_off.vision_status()["duplicates"] == 0
+    await asyncio.sleep(0.08)
+    assert not driver_off.vision_status()["started"]
+    assert driver_off.frame_buffer.latest is None
+    await driver_off.stop()
+
+    # 2. In hybrid mode with keyframe_filter=True, wait_for_screen_settle triggers L2 immediately
+    provider_on = FakeStreamProvider(backend="screenrecord_h264")
+    driver_on = MobileVisionDriver(
+        LocalRootExecutor(),
+        JarvisSettings(vision_mode="hybrid", vision_keyframe_filter=True),
+        provider=provider_on,
+    )
+    driver_on.frame_buffer._settle_quiet_ms = 60
+    monkeypatch.setattr(driver_on.frame_buffer, "_capture_fn", _l1_fallback)
+    await driver_on.start()
+    pre = _make_capture(0, backend="screenrecord_h264")
+    settled = _make_capture(4, backend="screenrecord_h264")
+
+    async def _emit_transition() -> None:
+        for _ in range(30):
+            if provider_on.is_connected:
+                break
+            await asyncio.sleep(0.005)
+        await provider_on.emit(pre)
+        await asyncio.sleep(0.015)
+        await provider_on.emit(settled)
+        await asyncio.sleep(0.015)
+        # Duplicate of settled frame should be filtered, letting quiet-settle return promptly
+        await provider_on.emit(settled)
+
+    task = asyncio.create_task(_emit_transition())
+    frame, changed = await driver_on.wait_for_screen_settle(pre.dhash, max_wait_ms=1000)
+    await task
+    assert changed is True
+    assert frame.dhash == settled.dhash
+    status = driver_on.vision_status()
+    assert status["keyframe_filter"] is True
+    assert status["duplicates"] >= 1
+    await driver_on.stop()

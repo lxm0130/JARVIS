@@ -68,7 +68,12 @@ class FrameStreamBuffer:
         stream_fresh_window_sec: float = 0.04,
         stream_stale_after_sec: float | None = None,
         settle_quiet_ms: int = 120,
+        keyframe_heartbeat_sec: float | None = None,
+        on_demand: bool = False,
     ) -> None:
+        self._heartbeat = keyframe_heartbeat_sec
+        self._on_demand = on_demand
+        self.duplicates = 0
         self._capture_fn = capture_fn
         self._stream_provider = stream_provider
         self._history: deque[TimestampedFrame] = deque(maxlen=max_history)
@@ -103,6 +108,10 @@ class FrameStreamBuffer:
         self._stream_provider = provider
         if provider is None:
             self._latest_stream_frame = None
+
+    @property
+    def stream_started(self) -> bool:
+        return self._stream_started
 
     @property
     def is_stream_active(self) -> bool:
@@ -144,6 +153,14 @@ class FrameStreamBuffer:
 
     async def push_frame(self, frame: ScreenCapture) -> TimestampedFrame:
         """Ingest a frame pushed by an L2 continuous stream provider."""
+        last = self._latest_stream_frame
+        if last and self._heartbeat and time.monotonic() - last.captured_monotonic < self._heartbeat:
+            prev = last.frame
+            if ((prev.rotation, prev.scaled_width, prev.scaled_height) ==
+                (frame.rotation, frame.scaled_width, frame.scaled_height)
+                and dhash_distance(prev.dhash, frame.dhash) < self._min_dhash_diff):
+                self.duplicates += 1
+                return last
         return self._record_frame(frame, source="stream")
 
     async def _wait_for_seq_change(self, seen_seq: int, timeout_sec: float) -> bool:
@@ -176,6 +193,9 @@ class FrameStreamBuffer:
         if self._stream_provider is not None and self._stream_started:
             await self._stream_provider.stop()
         self._stream_started = False
+        self._latest_stream_frame = None
+        if self._on_demand or self._heartbeat is not None:
+            self._history.clear()
 
     async def capture_now(self, *, allow_cached: bool = False) -> ScreenCapture:
         """Return a fresh screenshot via L2 stream when healthy, or fall back to L1 pull capture."""
@@ -210,7 +230,9 @@ class FrameStreamBuffer:
                 return top.frame
 
         # L1 pull capture (e.g. root_screencap_pipe) — automatic fallback when L2 is offline/stale
-        if self._stream_provider is not None:
+        if self._stream_provider is not None and (
+            self._stream_started or not (self._on_demand or self._heartbeat is not None)
+        ):
             self.fallback_count += 1
         frame = await self._capture_fn()
         self._record_frame(frame, source="pull")
