@@ -31,6 +31,7 @@ class JarvisSettings(BaseSettings):
     vision_idle_seconds: float = Field(default=10, ge=1, le=120)
     vision_burst_seconds: float = Field(default=3, ge=0.1, le=30)
     vision_keyframe_filter: bool = True
+    vision_keyframe_diff: int = Field(default=3, ge=0, le=64)
     frame_stream_mode: Literal["off", "scrcpy", "screenrecord"] = "off"
     scrcpy_server_path: str = ""
     scrcpy_server_version: str = "2.7"

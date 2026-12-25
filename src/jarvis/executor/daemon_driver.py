@@ -104,3 +104,15 @@ class OnDeviceDaemonDriver(DeviceDriver):
     async def get_device_info(self) -> DeviceInfo:
         data = await self._request("GET", "/v1/device_info")
         return DeviceInfo.model_validate(data)
+
+    async def get_vision_status(self) -> dict:
+        return await self._request("GET", "/v1/vision")
+
+    async def update_vision_config(self, payload: dict) -> dict:
+        return await self._request("POST", "/v1/vision/config", payload)
+
+    async def stop_vision_capture(self) -> dict:
+        return await self._request("POST", "/v1/vision/stop")
+
+    async def reset_vision_config(self) -> dict:
+        return await self._request("POST", "/v1/vision/reset")

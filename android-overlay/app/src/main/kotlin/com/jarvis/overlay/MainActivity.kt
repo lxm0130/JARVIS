@@ -145,6 +145,13 @@ private fun JarvisSetupScreen() {
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
         if(page==1) {
             Studio(urlText.trim().trimEnd('/'), tokenText.trim()) { page=2 }
+        } else if(page==3) {
+            VisionEngineScreen(
+                base = urlText.trim().trimEnd('/'),
+                token = tokenText.trim(),
+                onBack = { page = 0 },
+                onOpenConnect = { page = 2 },
+            )
         } else if(page==2) {
             Text("连接到哪里？",fontSize=22.sp,fontWeight=FontWeight.Bold)
             Text("本机使用 127.0.0.1，远程可粘贴完整 Hub 链接。",fontSize=13.sp,color=Color(0xFFB4B1CB))
@@ -263,6 +270,21 @@ private fun JarvisSetupScreen() {
                     Text(title+"    ↗",Modifier.weight(1f).background(Color(0xFF2C293F),RoundedCornerShape(18.dp))
                         .clickable{ page=index }.padding(16.dp),color=Color(0xFFEADFFF),fontSize=14.sp)
                 }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF2C293F), RoundedCornerShape(18.dp))
+                    .clickable { page = 3 }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("视觉引擎", color = Color(0xFFEADFFF), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("智能混合模式 · 采样帧率 · 关键帧过滤 · 空闲自动关闭", color = Color(0xFFB4B1CB), fontSize = 11.5.sp)
+                }
+                Text("↗", color = Color(0xFFFFC5A5), fontSize = 16.sp)
             }
         Text(statusBanner, fontSize = 12.sp, color = Color(0xFFB4B1CB))
 

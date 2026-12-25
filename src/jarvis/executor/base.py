@@ -74,3 +74,32 @@ class DeviceDriver(ABC):
     async def stop(self) -> None:
         """Optional lifecycle hook to cleanly release background resources."""
         return None
+
+    async def get_vision_status(self) -> dict:
+        """Return sanitized vision engine status/config when supported by the driver."""
+        return {
+            "mode": "snapshot",
+            "actual_source": "unknown",
+            "available": False,
+            "started": False,
+            "live": False,
+            "keyframe_filter": False,
+            "keyframes": 0,
+            "duplicates": 0,
+            "fallback": 0,
+            "recent_keyframes_1m": 0,
+            "recent_duplicates_1m": 0,
+            "last_frame_age_ms": None,
+            "degrade_reason": "",
+            "fallback_always_on": True,
+        }
+
+    async def update_vision_config(self, payload: dict) -> dict:
+        del payload
+        raise NotImplementedError("Vision reconfiguration is only supported on local Termux daemon")
+
+    async def stop_vision_capture(self) -> dict:
+        raise NotImplementedError("Vision stop control is only supported on local Termux daemon")
+
+    async def reset_vision_config(self) -> dict:
+        raise NotImplementedError("Vision reset is only supported on local Termux daemon")

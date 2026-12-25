@@ -135,4 +135,5 @@ JARVIS_SCREEN_QUALITY=80
 ~~~
 
 - **按需启动、空闲关闭**：启动服务时不后台录屏；`hybrid` 模式下单次截图走 L1，3 秒内连续需求或 `wait_for_screen_settle` 启动 L2，空闲 10 秒后自动停止 `screenrecord` 与 `ffmpeg`，断流或帧超时自动回退 L1。
-- **详细实现、实机统计与胶囊视觉设置页设计（尚未在 APK 中实现）**：见 [docs/VISION_ENGINE.md](../docs/VISION_ENGINE.md)。
+- **胶囊可视化设置（胶囊 `0.5.0+`）**：在胶囊首页点「视觉引擎」即可实时查看采集状态与近 1 分钟关键帧/去重统计，并热切换模式、帧率、最大长边、质量、关键帧过滤开关及独立阈值（`JARVIS_VISION_KEYFRAME_DIFF`）、空闲停流时长，原子保存到 `~/.local/state/jarvis/.phone-vision.json`（权限 `600`，不修改 `.env` 密钥），支持「立即停止采集」与「恢复推荐默认」。远程 VPS 连接时自动只读。
+- **详细实现、接口安全约束与实机统计**：见 [docs/VISION_ENGINE.md](../docs/VISION_ENGINE.md)。

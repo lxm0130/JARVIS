@@ -94,6 +94,42 @@ class FrameStreamBuffer:
 
         self.frames_ingested: int = 0
         self.fallback_count: int = 0
+        self._keyframe_times: deque[float] = deque()
+        self._duplicate_times: deque[float] = deque()
+        self._last_valid_frame_monotonic: float | None = None
+        self._last_frame_backend: str = ""
+        self._last_fallback_reason: str = ""
+
+    def _prune_window(self, bucket: deque[float], now: float, window_sec: float = 60.0) -> None:
+        cutoff = now - window_sec
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+
+    @property
+    def last_frame_age_ms(self) -> int | None:
+        if self._last_valid_frame_monotonic is None:
+            return None
+        return max(0, int(round((time.monotonic() - self._last_valid_frame_monotonic) * 1000.0)))
+
+    @property
+    def last_frame_backend(self) -> str:
+        return self._last_frame_backend
+
+    @property
+    def last_fallback_reason(self) -> str:
+        return self._last_fallback_reason
+
+    @property
+    def recent_keyframes_1m(self) -> int:
+        now = time.monotonic()
+        self._prune_window(self._keyframe_times, now)
+        return len(self._keyframe_times)
+
+    @property
+    def recent_duplicates_1m(self) -> int:
+        now = time.monotonic()
+        self._prune_window(self._duplicate_times, now)
+        return len(self._duplicate_times)
 
     @property
     def latest(self) -> TimestampedFrame | None:
@@ -137,29 +173,40 @@ class FrameStreamBuffer:
             if prev is None
             else dhash_distance(prev.dhash, frame.dhash) >= self._min_dhash_diff
         )
+        now = time.monotonic()
         ts_frame = TimestampedFrame(
             frame=frame,
-            captured_monotonic=time.monotonic(),
+            captured_monotonic=now,
             changed_from_prev=changed,
             source=source,
         )
         self._history.append(ts_frame)
         self._frame_seq += 1
+        self._last_valid_frame_monotonic = now
+        self._last_frame_backend = frame.capture_backend
         if source == "stream":
             self._latest_stream_frame = ts_frame
             self.frames_ingested += 1
+            self._last_fallback_reason = ""
+            self._keyframe_times.append(now)
+            self._prune_window(self._keyframe_times, now)
         self._notify_waiters()
         return ts_frame
 
     async def push_frame(self, frame: ScreenCapture) -> TimestampedFrame:
         """Ingest a frame pushed by an L2 continuous stream provider."""
+        now = time.monotonic()
         last = self._latest_stream_frame
-        if last and self._heartbeat and time.monotonic() - last.captured_monotonic < self._heartbeat:
+        if last and self._heartbeat and now - last.captured_monotonic < self._heartbeat:
             prev = last.frame
-            if ((prev.rotation, prev.scaled_width, prev.scaled_height) ==
-                (frame.rotation, frame.scaled_width, frame.scaled_height)
-                and dhash_distance(prev.dhash, frame.dhash) < self._min_dhash_diff):
+            if (
+                (prev.rotation, prev.scaled_width, prev.scaled_height)
+                == (frame.rotation, frame.scaled_width, frame.scaled_height)
+                and dhash_distance(prev.dhash, frame.dhash) < self._min_dhash_diff
+            ):
                 self.duplicates += 1
+                self._duplicate_times.append(now)
+                self._prune_window(self._duplicate_times, now)
                 return last
         return self._record_frame(frame, source="stream")
 
@@ -234,6 +281,12 @@ class FrameStreamBuffer:
             self._stream_started or not (self._on_demand or self._heartbeat is not None)
         ):
             self.fallback_count += 1
+            if not self._stream_provider.is_connected:
+                self._last_fallback_reason = "stream_disconnected"
+            elif self._latest_stream_frame is None:
+                self._last_fallback_reason = "cold_start"
+            else:
+                self._last_fallback_reason = "frame_stale"
         frame = await self._capture_fn()
         self._record_frame(frame, source="pull")
         return frame

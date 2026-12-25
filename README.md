@@ -2,18 +2,18 @@
 
 面向已 Root 安卓设备的**执行层与大脑层解耦**屏幕接管、原子控制与多模型视觉代理框架（参考 Skydive / Freefall / OpenPhoneUse 思路）。
 
-> 🤖 **给接手开发的 AI 智能体**：请先阅读 [AGENTS.md](AGENTS.md) 与 [docs/HANDOFF.md](docs/HANDOFF.md)，了解不可妥协的安全红线、当前基线（72/72 单测 + Android R8 1.94 MB Release 构建）与真机验证结论。
+> 🤖 **给接手开发的 AI 智能体**：请先阅读 [AGENTS.md](AGENTS.md) 与 [docs/HANDOFF.md](docs/HANDOFF.md)，了解不可妥协的安全红线、当前基线（75/75 单测 + Android `v0.5.0` R8 Release 构建）与真机验证结论。
 
 **部署方式**：[Termux 手机独立运行](deploy/TERMUX_DEPLOY_GUIDE.md)（本机 Agent + 云端模型，无需 VPS） · [原有 VPS 部署](deploy/VPS_DEPLOY_GUIDE.md)
 
-[Termux 智能混合视觉引擎 · 实现与胶囊设置页设计](docs/VISION_ENGINE.md)
+[Termux 智能混合视觉引擎与胶囊设置页（v0.5.0）](docs/VISION_ENGINE.md)
 
 ## 核心特性
 - **严格原子化 MCP Server（MCP SDK 2.x）**：仅暴露 8 个安卓原子工具（`get_screen`、`wait_for_screen_settle`、`get_foreground`、`tap`、`swipe`、`input_text`、`keyevent`、`start_activity`）与 3 个手机交互工具（`get_user_messages`、`reply_to_user`、`request_phone_approval`），**绝不向模型暴露裸 Shell**。
 - **白名单 `RootExecutor` + `LocalRootExecutor`**：统一封装受控 `su` 调用，严格枚举 + 正则校验参数；内置 Android 16 + Magisk `stty -onlcr` 静默截屏、包名启动器解析与远程 TCP ADB 断连自愈；不修改全局调试属性、不降级 SELinux、不依赖闭源 APK。
 - **L1 / L2 双级屏幕采集、Termux 智能混合模式与事件驱动等待**：
   - L1 `root_screencap_pipe` 与 L2 可插拔连续 H.264→MJPEG 帧流（`ScrcpyFrameStream`，支持 `screenrecord` / `scrcpy-server` 纯视频无控制流），断流自动无缝回退至 L1；
-  - 手机独立 Termux 部署新增 `MobileVisionDriver`（`snapshot` / `hybrid` / `stream` 按需启停、空闲 10 秒自动释放 Root `screenrecord` 与 `ffmpeg`、应用层智能关键帧去重与末尾静止帧补刷）；胶囊视觉引擎设置页处于设计规划阶段，详见 [docs/VISION_ENGINE.md](docs/VISION_ENGINE.md)。
+  - 手机独立 Termux 部署新增 `MobileVisionDriver`（`snapshot` / `hybrid` / `stream` 按需启停、空闲 10 秒自动释放 Root `screenrecord` 与 `ffmpeg`、应用层智能关键帧去重与末尾静止帧补刷），并在胶囊 `v0.5.0` 提供「视觉引擎」实时状态与热配置设置页（经本机 Hub 鉴权代理、远程 VPS 只读、不新增 MCP 工具），详见 [docs/VISION_ENGINE.md](docs/VISION_ENGINE.md)。
 - **动态多模型选择体系（服务端密钥隔离 + 双端实时同步）**：
   - 通过 [config/models.yaml](config/models.yaml) 与 `ModelRegistry` 同时支持 **OpenRouter（支持手动输入任意模型 ID 与在线视觉模型库搜索）**、**Gemini 直连（Interactions API v1：`gemini-helium` / `gemini-4-neon` / `gemini-4-carbon` / `gemini-3.5-flash-lite`）**、**OpenAI Codex CLI（`codex exec` 无头 + MCP）**、**Google Antigravity CLI（`agy -p`）**，以及零模型毫秒直达的 **Fast-Path**；
   - 密钥仅驻留服务端，手机悬浮框与 PWA 通过 WebSocket 实时同步切换并持久化保存。
@@ -26,7 +26,7 @@
 
 ## 文档索引
 - **AI 接手规范与工程交接**：[AGENTS.md](AGENTS.md) / [docs/HANDOFF.md](docs/HANDOFF.md)
-- **Termux 智能混合视觉引擎（已实现代码 + 胶囊设置页设计）**：[docs/VISION_ENGINE.md](docs/VISION_ENGINE.md)
+- **Termux 智能混合视觉引擎与胶囊设置页**：[docs/VISION_ENGINE.md](docs/VISION_ENGINE.md)
 - **Termux 手机独立部署指南**：[deploy/TERMUX_DEPLOY_GUIDE.md](deploy/TERMUX_DEPLOY_GUIDE.md)
 - **VPS 多模型远程部署与避坑指南（OpenRouter / Codex / Gemini / `agy` + Tailscale）**：[deploy/VPS_DEPLOY_GUIDE.md](deploy/VPS_DEPLOY_GUIDE.md)
 - **本地联调、坐标校准与清理清单**：[docs/DEBUGGING_GUIDE.md](docs/DEBUGGING_GUIDE.md)

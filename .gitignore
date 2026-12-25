@@ -44,5 +44,6 @@ android-overlay/.idea/
 *.apk
 *.aab
 
-# Local Termux provider credentials
+# Local Termux provider credentials & vision config
 .phone-providers.json
+.phone-vision.json

@@ -26,7 +26,7 @@ For the full status snapshot, live hardware benchmarks, and operational gotchas,
 
 ## 2. Verification Commands (Must Pass Before Pushing)
 ```powershell
-# Python lint & offline Mock/Dry-run unit tests (72 tests)
+# Python lint & offline Mock/Dry-run unit tests (75 tests)
 ruff check src tests tools
 pytest -v
 
@@ -39,13 +39,13 @@ cd android-overlay
 
 ## 3. Repository Map
 - `config/` — `safety_policy.yaml` (execution guardrails) and `models.yaml` (sanitized multi-provider model catalog).
-- `src/jarvis/executor/` — `DeviceDriver` ABC, `CoordinateMapper`, `RootExecutor` & `LocalRootExecutor` (whitelisted `su` + `LOCAL_VIDEO_PIPE`), `FrameStreamBuffer` (L1/L2 changed-frame settle + smart keyframe filter), `ScrcpyFrameStream` + `MJPEGFrameExtractor` (L2 H.264→MJPEG stream with trailing-edge sampling & L1 fallback), `MobileVisionDriver` (on-demand Termux hybrid vision with idle teardown), `AdbRootDriver`, `MockDriver`, `OnDeviceDaemonDriver`, and `daemon_server.py` (authenticated on-device REST server).
+- `src/jarvis/executor/` — `DeviceDriver` ABC, `CoordinateMapper`, `RootExecutor` & `LocalRootExecutor` (whitelisted `su` + `LOCAL_VIDEO_PIPE`), `FrameStreamBuffer` (L1/L2 changed-frame settle + smart keyframe filter + 60s telemetry), `ScrcpyFrameStream` + `MJPEGFrameExtractor` (L2 H.264→MJPEG stream with trailing-edge sampling & L1 fallback), `MobileVisionDriver` & `vision_config.py` (on-demand Termux hybrid vision with hot-reconfigure & `.phone-vision.json` atomic persistence), `AdbRootDriver`, `MockDriver`, `OnDeviceDaemonDriver`, and `daemon_server.py` (authenticated on-device REST server).
 - `src/jarvis/security/` — `SafetyGuard` (`config/safety_policy.yaml` + one-time `approval_id`), `LoopGuard` (`dHash` diff + step limit + deadlock breaker).
 - `src/jarvis/mcp_server/` — MCP SDK 2.x (`MCPServer`) supporting `stdio` (with embedded Phone Hub thread) and authenticated `streamable-http` (`BearerAuthMiddleware`).
 - `src/jarvis/hub/` — Cross-event-loop-safe `SessionHub` + Starlette WebSocket/REST (`/api/snapshot`, `/api/models`, `/api/model`, `/api/openrouter/models`, `/api/voice`, `/ws`) + `VoiceTranscriber` + Mobile PWA (`src/jarvis/hub/static/index.html`) + stealth `capture_visibility` broadcast.
 - `src/jarvis/brain/` — `AgentOrchestrator`, `FastPathRouter`, `OpenAICompatibleVLMProvider`, `GeminiDirectVLMProvider` (Interactions API v1), `GroundingProvider`, `ModelRegistry` (dynamic selection + arbitrary OpenRouter slugs + live vision catalog cache), `CodexCliRunner` (headless `codex exec`), `AgyCliRunner` (headless `agy -p`), and `hub_worker.py`.
-- `android-overlay/` — Minimal open-source Kotlin floating capsule + bottom interaction sheet APK (`com.jarvis.overlay`, Release R8 ~1.94 MB) with URL/Token auto-split, Test Connection, inline model picker + OpenRouter search, and `/api/voice` fallback.
+- `android-overlay/` — Minimal open-source Kotlin floating capsule + bottom interaction sheet APK (`com.jarvis.overlay` `v0.5.0`, Release R8) with URL/Token auto-split, Test Connection, inline model picker + OpenRouter search, CLI login panel, Vision Engine settings screen (`VisionEngineScreen.kt`), and `/api/voice` fallback.
 - `deploy/` — `termux.sh`, `standalone.py`, `TERMUX_DEPLOY_GUIDE.md`, `setup_vps.sh`, `start_on_device_daemon.sh`, `jarvis.service`, `VPS_DEPLOY_GUIDE.md`, `github-ci.yml.example`.
-- `docs/` — `HANDOFF.md`, `VISION_ENGINE.md` (Termux hybrid vision implementation + planned capsule settings design), `DEBUGGING_GUIDE.md`.
+- `docs/` — `HANDOFF.md`, `VISION_ENGINE.md`, `DEBUGGING_GUIDE.md`.
 - `tools/` — `adb_check.py`, `calibrate_coords.py`, `collect_logcat.py`, `cleanup_check.py`, `setup_github.ps1`.
-- `tests/` — Full offline unit test suite (72 tests, zero device required).
+- `tests/` — Full offline unit test suite (75 tests, zero device required).

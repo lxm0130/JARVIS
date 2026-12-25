@@ -42,6 +42,7 @@ def build_hub_app(
     auth_token: str = "",
     mcp_app: ASGIApp | None = None,
     phone_registry: Any = None,
+    vision_driver: Any = None,
     voice_transcriber: VoiceTranscriber | None = None,
 ) -> Starlette:
     """Build a unified ASGI app hosting the Mobile PWA (/), WebSocket (/ws), REST (/api/*),
@@ -134,6 +135,103 @@ def build_hub_app(
         except (ValueError, OSError):
             return JSONResponse({"error": "Invalid provider settings"}, status_code=400)
         return await get_models(request)
+
+    from pydantic import ValidationError
+
+    from jarvis.executor.vision_config import VisionEngineConfig
+
+    def _vision_editable(request: Request) -> bool:
+        return not phone_denied(request) and vision_driver is not None
+
+    def _unknown_vision_payload(editable: bool, reason: str = "") -> dict[str, Any]:
+        return {
+            "mode": "unknown",
+            "actual_source": "unknown",
+            "available": False,
+            "started": False,
+            "live": False,
+            "keyframe_filter": False,
+            "keyframes": 0,
+            "duplicates": 0,
+            "fallback": 0,
+            "recent_keyframes_1m": 0,
+            "recent_duplicates_1m": 0,
+            "last_frame_age_ms": None,
+            "degrade_reason": reason,
+            "fallback_always_on": True,
+            "editable": editable,
+        }
+
+    async def get_vision(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        editable = _vision_editable(request)
+        if vision_driver is None:
+            return JSONResponse(
+                _unknown_vision_payload(False, "driver_unavailable"),
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            data = dict(await vision_driver.get_vision_status())
+            data["editable"] = editable
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        except Exception:
+            return JSONResponse(
+                _unknown_vision_payload(editable, "daemon_unreachable"),
+                headers={"Cache-Control": "no-store"},
+            )
+
+    async def post_vision_config(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not _vision_editable(request):
+            return JSONResponse(
+                {"error": "Vision settings are read-only outside local phone Termux mode"},
+                status_code=403,
+            )
+        try:
+            raw = await request.json()
+            if not isinstance(raw, dict):
+                raise ValueError("JSON object expected")
+            validated = VisionEngineConfig.model_validate(raw)
+        except (ValueError, ValidationError) as exc:
+            return JSONResponse({"error": f"Invalid vision config: {exc}"}, status_code=400)
+        try:
+            data = dict(await vision_driver.update_vision_config(validated.model_dump()))
+            data["editable"] = True
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+
+    async def post_vision_stop(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not _vision_editable(request):
+            return JSONResponse(
+                {"error": "Vision control is read-only outside local phone Termux mode"},
+                status_code=403,
+            )
+        try:
+            data = dict(await vision_driver.stop_vision_capture())
+            data["editable"] = True
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+
+    async def post_vision_reset(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if not _vision_editable(request):
+            return JSONResponse(
+                {"error": "Vision settings are read-only outside local phone Termux mode"},
+                status_code=403,
+            )
+        try:
+            data = dict(await vision_driver.reset_vision_config())
+            data["editable"] = True
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
 
     async def post_select_model(request: Request) -> JSONResponse:
         if not _token_valid(_extract_http_token(request), auth_token):
@@ -282,6 +380,10 @@ def build_hub_app(
         Route("/api/snapshot", get_snapshot, methods=["GET"]),
         Route("/api/phone/cli", phone_cli, methods=["GET", "POST"]),
         Route("/api/phone/provider", phone_provider, methods=["POST"]),
+        Route("/api/vision", get_vision, methods=["GET"]),
+        Route("/api/vision/config", post_vision_config, methods=["POST"]),
+        Route("/api/vision/stop", post_vision_stop, methods=["POST"]),
+        Route("/api/vision/reset", post_vision_reset, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
         Route("/api/model", post_select_model, methods=["POST"]),
         Route("/api/openrouter/models", get_openrouter_models, methods=["GET"]),
