@@ -1,0 +1,68 @@
+# Termux 独立部署：一台手机运行 JARVIS
+
+适用：已 Root 的 Android 手机，使用原生 Termux。Agent、Hub、MCP 和设备执行端都在手机上，**不要求 VPS、ADB 或 Tailscale 常驻**。默认使用云端视觉模型，并非离线推理：任务文本和截图可能发给所选服务商。先用非敏感页面测试。原有 [VPS 模式](VPS_DEPLOY_GUIDE.md) 不变；不要让两套 Agent 同时操作同一台手机。
+
+## 1. 首次安装
+
+安装 [Termux](https://github.com/termux/termux-app) 并打开；需要自启时安装同一签名来源的 [Termux:Boot](https://github.com/termux/termux-boot#how-to-use) 并点开一次。以下命令均以普通 Termux 用户运行，不要在 Root shell、共享存储或 proot 中安装。
+
+~~~bash
+pkg install -y git
+git clone https://github.com/lxm0130/JARVIS.git ~/JARVIS
+cd ~/JARVIS
+bash deploy/termux.sh install
+~~~
+
+如果已有源码目录，从 cd 开始。私有仓库需要先配置自己的 GitHub 访问权限。安装会使用 Termux 包管理器、PyPI 和 crates.io；首次可能需本机编译 Rust 扩展，建议接电、预留数 GB 空间并保持 Termux 在前台。重复安装保留已有配置。脚本不复制 VPS 的 .env，也不更改系统调试或 SELinux 设置。
+
+## 2. 配置和启动
+
+在手机本地用编辑器打开 **~/.local/state/jarvis/.env**（例如安装 nano 后执行下列命令）。不要把此文件、编辑器截图或 Token 发给他人。
+
+~~~bash
+nano ~/.local/state/jarvis/.env
+~~~
+
+- 安装自动生成两枚不同的随机 Token。只把 JARVIS_MCP_AUTH_TOKEN 的值填入悬浮胶囊；JARVIS_DAEMON_TOKEN 仅供执行端内部使用。
+- 填写 JARVIS_OPENROUTER_API_KEY，默认模型 ID 为 openrouter-gpt4o-mini。也可按 [模型目录](../config/models.yaml) 选择可用模型和对应密钥，例如 Gemini 使用 JARVIS_GEMINI_API_KEY。没有 Key 仍能检查本机服务，但不能据此判定云端推理可用。VPS 的 CLI 登录态不会随之迁移。
+- 运行目录、虚拟环境、模型选择状态都在 ~/.local/state/jarvis/。编辑后执行 restart。保持配置权限 600。
+
+~~~bash
+cd ~/JARVIS
+bash deploy/termux.sh start
+bash deploy/termux.sh check
+~~~
+
+start 会先启动本地执行端，再启动带 Agent Worker 的 Hub。status 验证两处 HTTP 鉴权；check 另读取前台包名，不点击、不上传截图。首次检查时按需在手机上确认 Termux 的 Root 授权；授权对象是整个 Termux 应用，只运行可信脚本。若授权弹窗导致超时，确认后再检查一次。
+
+悬浮胶囊：服务地址填 **http://127.0.0.1:8765**，Token 填上面的 MCP Token，点击测试连接。不要填执行端 9009。用无敏感信息的页面试问「描述当前页面，不要操作」，确认所选模型能正常响应。服务只监听回环地址，仍必须保留认证。
+
+## 3. 日常管理与开机自启
+
+在项目目录运行：
+
+~~~bash
+bash deploy/termux.sh status     # 非健康状态返回非零
+bash deploy/termux.sh restart    # 停止后重新加载配置
+bash deploy/termux.sh stop       # 只停本次运行，不取消开机启动
+bash deploy/termux.sh start
+bash deploy/termux.sh boot-on    # 写入 ~/.termux/boot/50-jarvis
+bash deploy/termux.sh boot-off   # 仅撤销本工具的自启钩子
+~~~
+
+开机启动须单独开启。boot-on 只写入脚本，不安装或打开插件，不自动启动悬浮球界面。重启手机、首次解锁后在 Termux 运行 status 和 check 验收。若系统限制后台运行，请检查 Termux 和 Termux:Boot 的电池、后台及自启动设置。未默认持有唤醒锁；自启不保证进程永不被 Android 回收。任一子服务异常退出时管理进程会关闭另一端，修复问题后执行 restart。
+
+## 4. 排障、更新和回退
+
+- 软件源 DNS/404：在原生终端检查网络，必要时用 termux-change-repo 选择可访问的镜像，执行 pkg update 后重试 install。不要禁用 TLS 或包签名校验。
+- maturin 导入失败：Termux 的原生可执行程序不一定带 Python 构建后端。安装器从 PyPI 获取固定版本、核对 SHA-256，再仅为依赖构建加载后端。Rust 下载失败检查 crates.io 连通性。不要用 pip 覆盖 Termux 系统 pip。
+- 无法启动：确认项目目录未移动、配置里两枚密钥不同且各至少 32 字符，检查 8765/9009 是否被旧服务占用。不要强杀未知进程。为避免连接密钥写入日志，后台服务不保存 CLI 输出。可用 ~/.local/state/jarvis/venv/bin/python -m pip check 检查依赖。
+- status 正常但 check 失败：检查手机是否已解锁、Root 管理器是否允许 Termux、前台 Activity 是否可识别。模型失败另查 API 可用性、余额和联网情况。
+- 更新 Git 克隆：先 stop，执行 git pull --ff-only，再 install、start、check。源码路径改变后重新 boot-on。ADB 传入的源码快照不是 Git 克隆，请另行克隆再执行 install。
+- 回退：先 boot-off 再 stop，悬浮胶囊改回原 VPS 地址与 Token，恢复原 VPS 执行链路。若原先使用手机常驻 daemon，请恢复原 daemon 的绑定地址。独立配置留在手机私有目录，不会删除 VPS 或其他 Termux 软件。
+
+## 5. 本次验证范围
+
+- Windows：Ruff、59 项 pytest（含真实 Hub + Mock 设备的双进程生命周期、占用端口保护、鉴权与配置复用），以及 Overlay 的 testDebugUnitTest、assembleDebug、assembleRelease。
+- Sony XQ-FS72：通过 ADB 在 Termux 应用身份下安装，Python 3.14.11，MCP 2.4.1。处理原生 maturin 后端缺失并编译 pydantic-core、jiter 后重跑安装成功，pip check 无冲突。真机启动、重复启动、重启、重复停止、前台读取通过。无凭证访问 /v1/health 和 /api/snapshot 均返回 401。配置权限 600，自启脚本权限 700。
+- 已手动执行真实启动钩子，未重启整机；未验证系统广播、长期息屏存活、悬浮球切换和真实付费模型推理。

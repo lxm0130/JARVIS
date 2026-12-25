@@ -2,7 +2,9 @@
 
 面向已 Root 安卓设备的**执行层与大脑层解耦**屏幕接管、原子控制与多模型视觉代理框架（参考 Skydive / Freefall / OpenPhoneUse 思路）。
 
-> 🤖 **给接手开发的 AI 智能体**：请先阅读 [AGENTS.md](AGENTS.md) 与 [docs/HANDOFF.md](docs/HANDOFF.md)，了解不可妥协的安全红线、当前基线（58/58 单测 + Android R8 1.94 MB Release 构建）与真机验证结论。
+> 🤖 **给接手开发的 AI 智能体**：请先阅读 [AGENTS.md](AGENTS.md) 与 [docs/HANDOFF.md](docs/HANDOFF.md)，了解不可妥协的安全红线、当前基线（59/59 单测 + Android R8 1.94 MB Release 构建）与真机验证结论。
+
+**部署方式**：[Termux 手机独立运行](deploy/TERMUX_DEPLOY_GUIDE.md)（本机 Agent + 云端模型，无需 VPS） · [原有 VPS 部署](deploy/VPS_DEPLOY_GUIDE.md)
 
 ## 核心特性
 - **严格原子化 MCP Server（MCP SDK 2.x）**：仅暴露 8 个安卓原子工具（`get_screen`、`wait_for_screen_settle`、`get_foreground`、`tap`、`swipe`、`input_text`、`keyevent`、`start_activity`）与 3 个手机交互工具（`get_user_messages`、`reply_to_user`、`request_phone_approval`），**绝不向模型暴露裸 Shell**。
