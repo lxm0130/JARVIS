@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent Ubuntu/Debian VPS bootstrap script for JARVIS
-# Supports Google Antigravity CLI (`agy`) as the headless VPS brain (recommended) or OpenAI/OpenRouter VLM.
+# Supports multi-backend model selection: OpenRouter (arbitrary models), Codex CLI, Gemini Direct, and Antigravity CLI (`agy`).
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,23 +33,22 @@ fi
 .venv/bin/python -m pip install -e .
 
 echo "=== [4/6] Configuring .env (bound strictly to Tailscale IP) ==="
-BRAIN_BACKEND="agy"
+BRAIN_BACKEND="openai"
+CODEX_BIN="$(command -v codex 2>/dev/null || echo "/usr/bin/codex")"
 if [[ ! -f ".env" ]]; then
   TOKEN="$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(16))')"
 
-  read -r -p "Choose VPS brain backend [agy/openai] (default: agy): " BRAIN_INPUT
-  BRAIN_BACKEND="${BRAIN_INPUT:-agy}"
+  read -r -p "Choose default brain backend [openai/codex/gemini/agy] (default: openai): " BRAIN_INPUT
+  BRAIN_BACKEND="${BRAIN_INPUT:-openai}"
   read -r -p "Enter your Android phone's Tailscale IP (e.g. 100.64.0.10): " PHONE_TS_IP
 
-  VLM_URL="https://openrouter.ai/api/v1"
-  VLM_MODEL="google/gemini-2.5-flash"
-  VLM_KEY=""
-  if [[ "$BRAIN_BACKEND" != "agy" ]]; then
-    read -r -p "Enter VLM Base URL [$VLM_URL]: " VLM_URL_IN
-    VLM_URL="${VLM_URL_IN:-$VLM_URL}"
-    read -r -p "Enter VLM Model [$VLM_MODEL]: " VLM_MODEL_IN
-    VLM_MODEL="${VLM_MODEL_IN:-$VLM_MODEL}"
-    read -r -s -p "Enter VLM API Key: " VLM_KEY
+  OR_KEY=""
+  GEMINI_KEY=""
+  if [[ "$BRAIN_BACKEND" == "openai" ]]; then
+    read -r -s -p "Enter OpenRouter API Key (leave blank to fill later): " OR_KEY
+    echo ""
+  elif [[ "$BRAIN_BACKEND" == "gemini" ]]; then
+    read -r -s -p "Enter Gemini API Key (leave blank to fill later): " GEMINI_KEY
     echo ""
   fi
 
@@ -61,6 +60,7 @@ JARVIS_USE_ROOT=true
 JARVIS_PREFER_SILENT_CAPTURE=true
 JARVIS_SCREEN_MAX_DIM=1280
 JARVIS_SCREEN_QUALITY=80
+JARVIS_FRAME_STREAM_MODE=off
 
 JARVIS_MCP_TRANSPORT=streamable-http
 JARVIS_MCP_HOST=${TS_IP}
@@ -72,12 +72,19 @@ JARVIS_HUB_HOST=${TS_IP}
 JARVIS_HUB_PORT=8765
 
 JARVIS_BRAIN_BACKEND=${BRAIN_BACKEND}
+JARVIS_MODELS_CONFIG_PATH=config/models.yaml
+JARVIS_ACTIVE_MODEL_ID=
+JARVIS_OPENROUTER_API_KEY=${OR_KEY}
+JARVIS_VLM_BASE_URL=https://openrouter.ai/api/v1
+JARVIS_VLM_API_KEY=${OR_KEY}
+JARVIS_VLM_MODEL=openai/gpt-4o-mini
+JARVIS_VLM_TIMEOUT_SECONDS=60
+JARVIS_GEMINI_API_KEY=${GEMINI_KEY}
+JARVIS_GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1
+JARVIS_CODEX_COMMAND=${CODEX_BIN}
+JARVIS_CODEX_TIMEOUT_SECONDS=180
 JARVIS_AGY_COMMAND=${HOME}/.local/bin/agy
 JARVIS_AGY_TIMEOUT_SECONDS=180
-JARVIS_VLM_BASE_URL=${VLM_URL}
-JARVIS_VLM_API_KEY=${VLM_KEY}
-JARVIS_VLM_MODEL=${VLM_MODEL}
-JARVIS_VLM_TIMEOUT_SECONDS=60
 
 JARVIS_SAFETY_POLICY_PATH=config/safety_policy.yaml
 JARVIS_MAX_STEPS=25
@@ -90,21 +97,38 @@ EOF
   echo "[+] Generated .env (chmod 600) with strong random token."
 else
   echo "[*] .env already exists; reading existing settings."
-  BRAIN_BACKEND="$(grep -E '^JARVIS_BRAIN_BACKEND=' .env | cut -d= -f2- || echo "agy")"
+  BRAIN_BACKEND="$(grep -E '^JARVIS_BRAIN_BACKEND=' .env | cut -d= -f2- || echo "openai")"
 fi
 
 AUTH_TOKEN="$(grep -E '^JARVIS_MCP_AUTH_TOKEN=' .env | cut -d= -f2-)"
 PHONE_SERIAL="$(grep -E '^JARVIS_ADB_SERIAL=' .env | cut -d= -f2-)"
 
-echo "=== [5/6] Installing Antigravity CLI (agy) & wiring MCP config ==="
-if [[ "$BRAIN_BACKEND" == "agy" ]]; then
-  if ! command -v agy >/dev/null 2>&1; then
-    echo "[*] Installing Google Antigravity CLI (agy)..."
-    curl -fsSL https://antigravity.google/cli/install.sh | bash
-  else
-    echo "[+] agy CLI already installed at: $(command -v agy)"
-  fi
+echo "=== [5/6] Wiring MCP configs for Codex CLI & Antigravity CLI ==="
+# Wire Codex CLI MCP config if codex is installed
+if command -v codex >/dev/null 2>&1; then
+  codex mcp list 2>/dev/null | grep -q "jarvis-android" || codex mcp add jarvis-android \
+    --url "http://${TS_IP}:8765/mcp" \
+    --bearer-token-env-var JARVIS_MCP_AUTH_TOKEN || true
+  .venv/bin/python - <<'PYEOF'
+import pathlib
+p = pathlib.Path.home() / ".codex" / "config.toml"
+if p.is_file():
+    text = p.read_text(encoding="utf-8")
+    header = "[mcp_servers.jarvis-android]"
+    if header in text and "default_tools_approval_mode" not in text:
+        text = text.replace(header, header + '\ndefault_tools_approval_mode = "approve"\nrequired = true', 1)
+        p.write_text(text, encoding="utf-8")
+        print(f"[+] Updated {p} -> jarvis-android default_tools_approval_mode='approve'")
+PYEOF
+fi
 
+# Always wire Antigravity CLI MCP config when agy is selected or already installed
+if [[ "$BRAIN_BACKEND" == "agy" ]] && ! command -v agy >/dev/null 2>&1; then
+  echo "[*] Installing Google Antigravity CLI (agy)..."
+  curl -fsSL https://antigravity.google/cli/install.sh | bash
+fi
+
+if [[ "$BRAIN_BACKEND" == "agy" ]] || command -v agy >/dev/null 2>&1; then
   mkdir -p "$HOME/.gemini/config"
   MCP_CFG="$HOME/.gemini/config/mcp_config.json"
   .venv/bin/python - "$MCP_CFG" "http://${TS_IP}:8765/mcp" "$AUTH_TOKEN" <<'PYEOF'
@@ -157,10 +181,10 @@ cat <<EOF
 ====================================================================
 VPS Bootstrap Complete! Next steps:
 
-1) Sign in to Antigravity CLI on this headless VPS (if using agy):
-   export PATH="\$HOME/.local/bin:\$PATH"
-   agy login --no-browser
-   agy login --status
+1) Verify configured models & sign in to CLI backends as needed:
+   ${PROJECT_DIR}/.venv/bin/jarvis models
+   # Codex CLI (requires Node 20+): codex login --device-auth
+   # Antigravity CLI (supported regions): agy login --no-browser
 
 2) Authorize ADB over Tailscale (tap "Always allow" on your phone):
    adb connect ${PHONE_SERIAL}
@@ -170,11 +194,11 @@ VPS Bootstrap Complete! Next steps:
    sudo systemctl enable --now jarvis
    sudo systemctl status jarvis --no-pager
 
-4) Enable Tailscale HTTPS (unlocks native browser mic button on phone):
+4) Optional Tailscale HTTPS (unlocks browser mic in PWA):
    sudo tailscale serve --bg http://${TS_IP}:8765
    tailscale serve status
 
-Phone URL (append ?token=${AUTH_TOKEN} on first open):
+Phone URL (paste into JARVIS Overlay APK or Chrome PWA):
    http://${TS_IP}:8765/?token=${AUTH_TOKEN}
 ====================================================================
 EOF

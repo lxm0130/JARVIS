@@ -1,80 +1,62 @@
-# JARVIS Engineering Handoff & Next-Phase Roadmap
+# JARVIS Engineering Handoff & Verification Snapshot
 
 > **Last updated**: 2026-12-25  
 > **Repository**: https://github.com/lxm0130/JARVIS (`main` branch)  
-> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**57/57 passed**, 0 warnings) | `android-overlay` (`testDebugUnitTest`, `assembleDebug`, `assembleRelease` R8 1.94 MB)
+> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**58/58 passed**, 0 warnings) | `android-overlay` (`testDebugUnitTest`, `assembleDebug`, `assembleRelease` R8 **1.94 MB**)
 
 ---
 
-## 1. Completed Milestones (Live-Verified)
+## 1. Completed Architecture & Milestones (Live-Verified)
 
-### A. Execution Layer & Guardrails
+### A. Execution Layer, L2 Frame Stream & On-Device Daemon
 - **MCP SDK 2.x Server** (`src/jarvis/mcp_server/server.py`, `auth.py`):
   - Exposes 8 atomic Android control tools + 3 phone interaction tools (zero raw shell).
-  - Supports `stdio` (Method C, e.g. Antigravity MCP) and `streamable-http` with `BearerAuthMiddleware` (Method B / VPS / LAN / Tailscale).
-  - Unwraps ASGI middlewares in `build_hub_app` (`src/jarvis/hub/web.py`) so MCP's `StreamableHTTPSessionManager` lifespan initializes reliably alongside the Hub routes.
-- **Whitelisted `RootExecutor` + `AdbRootDriver`**:
-  - Strictly enum-based `RootAction` commands; verified against shell injection in `tests/test_root_executor.py`.
-  - **Android 16 + Magisk fix**: Uses `stty -onlcr 2>/dev/null; screencap -p` to prevent Magisk PTY `\r\n` PNG corruption (~244 ms capture vs ~484 ms plain ADB).
-  - **Android 16 package launch fix**: Resolves launcher activity via `cmd package resolve-activity --brief` + `am start -n` instead of legacy `monkey`.
-  - **Self-healing remote TCP ADB**: Automatically runs `adb connect <host:port>` once on transient disconnect.
-- **SafetyGuard & LoopGuard**:
-  - `config/safety_policy.yaml` + one-time action-fingerprinted `approval_id` tokens.
-  - `CoordinateMapper` (`[0..1000]` normalized / scaled / physical + rotation + strict bounds check).
-  - `FrameStreamBuffer` (L1 changed-frame ring buffer + event-driven `wait_for_screen_settle`) and `LoopGuard` (`dHash` diff + max steps + deadlock breaker).
+  - Supports `stdio` (Method C) and authenticated `streamable-http` (`BearerAuthMiddleware`) with ASGI middleware unwrapping in `build_hub_app` so `StreamableHTTPSessionManager` lifespan initializes cleanly alongside Hub routes.
+- **Whitelisted `RootExecutor` & `LocalRootExecutor` + `AdbRootDriver`**:
+  - Strictly enum-based `RootAction` commands (`SCREENCAP_PNG`, `SCREENRECORD_H264`, `DUMPSYS_TOP_ACTIVITY`, `INPUT_TAP`, `INPUT_SWIPE`, `INPUT_KEYEVENT`, `INPUT_ASCII_TEXT`, `SET_CLIPBOARD_TEXT`, `START_ACTIVITY_*`, `RESOLVE_LAUNCHER`, `LAUNCH_PACKAGE`).
+  - **Android 16 + Magisk optimizations**: `stty -onlcr 2>/dev/null; screencap -p` avoids PTY `\r\n` corruption; display orientation caching saves ~100 ms per L1 capture (~400 ms steady-state on Sony XQ-FS72); launcher resolution uses `cmd package resolve-activity --brief` + `am start -n`.
+- **Priority 1 — L2 Low-Latency Continuous Frame Stream** (`frame_stream.py`, `scrcpy_stream.py`):
+  - Pluggable `FrameStreamProvider` + `MJPEGFrameExtractor` + `ScrcpyFrameStream` supporting video-only (`audio=false control=false`) `screenrecord` and `scrcpy-server` H.264 → `ffmpeg` MJPEG streaming with exponential-backoff reconnection and transparent L1 `root_screencap_pipe` fallback.
+  - Real-hardware fixes verified on Sony XQ-FS72 (Android 16) + FFmpeg 7.1: 16-pixel AVC macroblock alignment (`compute_even_scaled_size`), `-probesize 32768 -analyzeduration 100000 -flags low_delay -fps_mode passthrough -strict unofficial -flush_packets 1` (avoiding FFmpeg 7's `-fflags nobuffer` Annex-B drop and limited-range `yuv420p` rejection), and zero-reencode passthrough for L2 JPEGs.
+  - **Live Sony XQ-FS72 benchmark**: first frame **215.3 ms**, live inter-frame interval **10–15 ms**, in-stream `get_screen` **< 1 ms**, real `HOME` + `wait_for_screen_settle()` **57.6 ms** (`changed=True`), clean fallback on stream disconnect (`fallback_count=1`).
+- **Priority 3 — On-Device Lightweight Daemon** (`daemon_server.py`, `LocalRootExecutor`, `deploy/start_on_device_daemon.sh`):
+  - Full authenticated REST daemon matching every `/v1/*` endpoint in `OnDeviceDaemonDriver`, bound strictly to Tailscale IP with `validate_network_binding` + `BearerAuthMiddleware`, zero ADB port `5555` dependency, plus `jarvis daemon` CLI.
+  - Verified live HTTP round-trip (`OnDeviceDaemonDriver ↔ daemon_server`) + execution-side `SafetyGuard` against real Sony XQ-FS72.
 
-### B. Brain Layer & Interaction Hub
-- **Mobile PWA Session Hub** (`src/jarvis/hub/`):
-  - Cross-event-loop-safe `SessionHub` bridging WebSocket clients, MCP tools, and background workers.
-  - Supports text/voice input, live AI replies + TTS toggle, high-risk approval cards, emergency Abort, and stealth `capture_visibility` hide/show around `get_screen()`.
-- **Multi-Backend Brain**:
-  - `OpenAICompatibleVLMProvider` (OpenAI / OpenRouter / vLLM) + `GroundingProvider` extension interface.
-  - `AgyCliRunner` (`src/jarvis/brain/agy_runner.py`): Headless Google Antigravity CLI (`agy -p`) brain backend for VPS deployments using the user's Antigravity quota, with phone Abort termination.
-  - `FastPathRouter` (`src/jarvis/brain/fast_path.py`): Zero-LLM sub-second deterministic commands (`回到桌面`, `返回`, `向下滑`, `向上滑`, `打开 <pkg>`).
+### B. Multi-Provider Brain & Dynamic Model Selection
+- **Model Catalog & Registry** (`config/models.yaml`, `src/jarvis/brain/model_registry.py`):
+  - Supports **OpenRouter** (presets + **any arbitrary OpenRouter model slug** `openrouter:<provider/model>` + cached live vision catalog lookup `GET /api/openrouter/models`), **Direct Gemini API** (`GeminiDirectVLMProvider` using modern Interactions API v1 with `gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`), **OpenAI Codex CLI** (`CodexCliRunner` via `codex exec --skip-git-repo-check --sandbox read-only --ephemeral -o <tmp> -`), and **Google Antigravity CLI** (`AgyCliRunner`).
+  - API keys stay strictly server-side; selected model & custom OpenRouter slugs persist in `.jarvis_model_state.json`.
+- **Session Hub & Live Sync** (`src/jarvis/hub/`):
+  - `GET /api/models`, `POST /api/model` (preset or `{"provider": "openrouter", "custom_model": "..."}`), `GET /api/openrouter/models`, `POST /api/voice` (audio transcription fallback), and WebSocket `select_model` / `model_changed` / `capture_visibility` real-time broadcasts.
+  - `hub_worker.py` dynamically routes each incoming instruction via `FastPathRouter` or the currently selected model profile.
 
-### C. Open-Source Native Android Floating Overlay APK (`android-overlay/`)
-- Package: `com.jarvis.overlay` (`minSdk 29`, `targetSdk 35`, Kotlin + Compose settings + native `WindowManager` floating UI).
-- Minimal permissions only (`INTERNET`, `SYSTEM_ALERT_WINDOW`, optional `RECORD_AUDIO`, `FOREGROUND_SERVICE_SPECIAL_USE`). **Zero Accessibility, zero Root, zero MediaProjection.**
-- Verified live on **Sony XQ-FS72 (Android 16 / API 36, 1080x2340, Magisk Root, SELinux Enforcing)** connected to VPS over Tailscale.
-
-### D. VPS Deployment Automation (`deploy/`)
-- `deploy/setup_vps.sh`, `deploy/jarvis.service`, `deploy/VPS_DEPLOY_GUIDE.md`.
-- Verified live on Ubuntu VPS over Tailscale: `jarvis.service` active, WebSocket connected from phone overlay, `agy` connected to `/mcp` with `200 OK` / `202 Accepted`.
-
----
-
-## 2. Known Real-World Gotchas (Already Diagnosed)
-1. **VPS IP Geolocation for `agy`**: If the VPS IP is in a region unsupported by Google API (`FAILED_PRECONDITION: User location is not supported`), either deploy on a supported-region VPS (US/JP/SG), set `HTTPS_PROXY` + `NO_PROXY=127.0.0.1,localhost,<VPS_TS_IP>,100.64.0.0/10` in `/etc/systemd/system/jarvis.service`, or set `JARVIS_BRAIN_BACKEND=openai` with OpenRouter in `.env`.
-2. **Headless `agy` MCP Tool Permissions**: `~/.gemini/antigravity-cli/settings.json` must include `"permissions": {"allow": ["mcp(jarvis-android/*)"]}` (already automated in `deploy/setup_vps.sh`).
-3. **Windows Python `asyncio` in Sandboxed Shells**: `pytest` async tests require loopback sockets on Windows.
-4. **Unicode Input on Android**: `AdbRootDriver.input_text` uses `cmd clipboard set text` + `KEYCODE_PASTE` under Root to avoid third-party closed-source IME APKs; verify ROM support on target device if text input fails.
+### C. Priority 2 — Native Android Floating Overlay APK (`android-overlay/`)
+- Package: `com.jarvis.overlay` (`minSdk 29`, `targetSdk 35`, minimal permissions only: **zero Accessibility, zero Root, zero MediaProjection**).
+- Pure JVM `UrlTokenParser` + unit tests (`UrlTokenParserTest.kt`): auto-splits `?token=...` links in **both** URL and Token fields and strips accidental `token=` / `?token=` / `Bearer ` / `JARVIS_MCP_AUTH_TOKEN=` prefixes.
+- Built-in **"测试连接 (GET /api/snapshot)"** button (verified live over Tailscale showing `✅ 连接成功`).
+- Inline collapsible **Model Picker** inside `OverlayService.kt` (no `AlertDialog` inside Service) with **OpenRouter arbitrary ID input + live vision catalog search (`使用` / `搜库`)**.
+- Zero-new-permission `MediaRecorder` fallback to `POST /api/voice` on devices lacking Google `SpeechRecognizer`.
+- Fixed WebSocket startup race (`060dbd8`): removed duplicate `connectHub()` from `onCreate()` and guarded all `WebSocketListener` callbacks against stale/closed sockets so old close ACKs never overwrite active green connections with `连接关闭`.
+- Release R8 code & resource shrinking (`proguard-rules.pro`) shrinks APK from 24.65 MB Debug down to **1.94 MB** Release.
 
 ---
 
-## 3. Completed Next-Phase Tasks & Remaining Live Hardware Validation
+## 2. Known Real-World Gotchas (Live-Diagnosed & Documented)
+1. **Codex CLI Headless MCP Tool Approval (Critical!)**:
+   - `codex exec` runs non-interactively and blocks write/side-effect MCP tools by default (`"当前无法获取手机操作授权"`).
+   - Fix: In `~/.codex/config.toml`, add `default_tools_approval_mode = "approve"` and `required = true` under `[mcp_servers.jarvis-android]`, and use `bearer_token_env_var = "JARVIS_MCP_AUTH_TOKEN"` (inherited automatically from `.env` by `jarvis.service`).
+2. **Codex CLI Requires Node.js 20+ on Ubuntu 22.04**:
+   - Ubuntu 22.04 default `apt` ships Node 12 (fails with ESM top-level `await` `SyntaxError`).
+   - Upgrading to NodeSource Node 22 requires removing conflicting `libnode-dev libnode72 nodejs-doc` first, and cleaning any stale `/usr/local/bin/codex` + `/usr/local/lib/node_modules/@openai/codex` before reinstalling with `npm install -g @openai/codex@latest --include=optional`.
+3. **Antigravity CLI (`agy`) on Headless Linux VPS**:
+   - **Region check**: Google API rejects unsupported egress IP regions with `FAILED_PRECONDITION (code 400): User location is not supported for the API use`. Run `agy` only on a host in a Google-supported region; on other VPS hosts, switch to OpenRouter or Codex while keeping `agy` configured for future migration.
+   - **`systemd` Keyring**: In non-SSH `systemd` services without `org.freedesktop.secrets`, `agy` may fail to load OAuth keyring tokens; configure supported headless auth or OS keyring when deploying `agy` on a supported-region server.
+4. **Unicode Input on Android**: `AdbRootDriver.input_text` uses `cmd clipboard set text` + `KEYCODE_PASTE` under Root to avoid third-party closed-source IME APKs.
 
-### Completed: Priority 1 — L2 Low-Latency Continuous Frame Stream
-- Upgraded `FrameStreamBuffer` (`src/jarvis/executor/frame_stream.py`) with pluggable `FrameStreamProvider` ingestion, event-driven high-FPS `wait_for_settle()`, stale-stream detection, and automatic fallback to L1 `root_screencap_pipe`.
-- Added `ScrcpyFrameStream` + `MJPEGFrameExtractor` (`src/jarvis/executor/scrcpy_stream.py`) supporting video-only `screenrecord` and `scrcpy-server` H.264 -> `ffmpeg` MJPEG streaming with exponential-backoff reconnection, whitelisted `RootAction.SCREENRECORD_H264`, and lifecycle hooks (`DeviceDriver.start()` / `stop()`).
-- Verified with 6 offline unit tests in `tests/test_frame_stream.py`.
+---
 
-### Completed: Priority 2 — `android-overlay/` APK Polish & `/api/voice` Fallback
-- Added pure JVM `UrlTokenParser` (`OverlayPrefs.kt`) + unit tests (`UrlTokenParserTest.kt`): auto-splits pasted full URLs (`?token=...`) in **both** URL and Token fields and strips accidental `token=` / `Bearer ` / `JARVIS_MCP_AUTH_TOKEN=` prefixes.
-- Added **"测试连接 (GET /api/snapshot)"** button in `MainActivity.kt` / `JarvisHubClient.kt` with clear human-readable diagnostics (`连接成功` / `令牌错误 (401)` / `网络不通`).
-- Enabled R8 code & resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) on `release` build with `android-overlay/app/proguard-rules.pro`.
-- Added authenticated `POST /api/voice` audio transcription fallback (`src/jarvis/hub/voice.py`, `src/jarvis/hub/web.py`) and zero-new-permission `MediaRecorder` fallback in `OverlayService.kt` for devices without Google `SpeechRecognizer`.
-
-### Completed: Priority 3 — On-Device Lightweight Daemon (`OnDeviceDaemonDriver` Server Side)
-- Added `LocalRootExecutor` (`src/jarvis/executor/root_executor.py`) executing the exact same whitelisted `RootAction` commands directly on-device (`su -c` or `/system/bin/sh -c`) without ADB.
-- Implemented `build_daemon_app` / `run_daemon_server` (`src/jarvis/executor/daemon_server.py`) matching all `/v1/*` endpoints in `OnDeviceDaemonDriver`, enforcing `validate_network_binding` + `BearerAuthMiddleware`, plus `jarvis daemon` CLI and `deploy/start_on_device_daemon.sh`.
-- Verified end-to-end client/server round-trip and execution-side `SafetyGuard` enforcement in `tests/test_daemon_server.py`.
-
-### Completed: Dynamic Multi-Provider Model Selection (Gemini Direct / OpenRouter / Codex CLI / Antigravity)
-- Added `config/models.yaml` + `ModelRegistry` (`src/jarvis/brain/model_registry.py`) resolving API keys strictly server-side (never exposed to clients) with persistent model selection (`.jarvis_model_state.json`).
-- Added `GeminiDirectVLMProvider` (direct Gemini Interactions API v1 using `gemini-helium` / `gemini-4-neon` / `gemini-4-carbon` / `gemini-3.5-flash-lite`) and `CodexCliRunner` (`codex exec --sandbox read-only` + Abort handling), plus friendly error hints in `AgyCliRunner`.
-- Wired `GET /api/models`, `POST /api/model`, WebSocket `select_model` / `model_changed` sync, dynamic routing in `hub_worker.py`, `jarvis models` / `jarvis run --model` CLI, PWA dropdown selector, and inline collapsible model picker in `OverlayService.kt`.
-- Verified with 6 offline unit tests in `tests/test_model_selection.py`.
-
-### Live Hardware Verification (Sony XQ-FS72, Android 16 / API 36, SELinux Enforcing)
-- Benchmarked L1 `root_screencap_pipe` (~400 ms steady-state) vs L2 `screenrecord_h264` live stream (first frame 215 ms, 10–15 ms frame interval, `< 1 ms` in-stream capture, 57.6 ms `HOME` + `wait_for_screen_settle`), and fixed FFmpeg 7.x limited-range `yuv420p` (`-strict unofficial`, `-fps_mode passthrough`) and 16-px AVC macroblock alignment.
-- Verified `android-overlay` live upgrade (`测试连接` returning `✅ 连接成功` over Tailscale), WebSocket `capture_visibility` stealth hide/show, `SafetyGuard` live interception, and `OnDeviceDaemonDriver ↔ build_daemon_app` full HTTP round-trip.
+## 3. Optional Future Enhancements
+1. Deploy [deploy/start_on_device_daemon.sh](deploy/start_on_device_daemon.sh) inside Termux (after `pkg install python python-pillow`) on Sony XQ-FS72 to retire wireless ADB port `5555` permanently.
+2. Add optional signing config (via local untracked `keystore.properties`) in `android-overlay/app/build.gradle.kts` to sideload the 1.94 MB R8 release APK directly.
+3. Benchmark L2 `JARVIS_FRAME_STREAM_MODE=screenrecord` over Tailscale on VPS once `ffmpeg` is installed on the VPS (`sudo apt install -y ffmpeg`).

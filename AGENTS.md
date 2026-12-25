@@ -2,47 +2,49 @@
 
 This file provides authoritative engineering rules and context for any AI coding agent continuing work on **JARVIS** (`https://github.com/lxm0130/JARVIS`).
 
-For the full status snapshot, hardware findings, and prioritized next tasks, read [docs/HANDOFF.md](docs/HANDOFF.md).
+For the full status snapshot, live hardware benchmarks, and operational gotchas, read [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ---
 
 ## 1. Non-Negotiable Architecture & Security Invariants
 1. **Strict Execution/Brain Decoupling**:
-   - The MCP Server (`src/jarvis/mcp_server/server.py`) MUST ONLY expose atomic Android & Session Hub tools (`get_screen`, `wait_for_screen_settle`, `get_foreground`, `tap`, `swipe`, `input_text`, `keyevent`, `start_activity`, `get_user_messages`, `reply_to_user`, `request_phone_approval`).
+   - The MCP Server (`src/jarvis/mcp_server/server.py`) MUST ONLY expose the 11 atomic Android & Session Hub tools (`get_screen`, `wait_for_screen_settle`, `get_foreground`, `tap`, `swipe`, `input_text`, `keyevent`, `start_activity`, `get_user_messages`, `reply_to_user`, `request_phone_approval`).
    - **NEVER** expose arbitrary shell execution or raw `su -c` string concatenation to LLMs.
 2. **Whitelisted RootAdapter Only**:
-   - All privileged Android commands MUST go through `RootExecutor` (`src/jarvis/executor/root_executor.py`) via `RootAction` enum + strict parameter validation/regexes.
+   - All privileged Android commands MUST go through `RootExecutor` / `LocalRootExecutor` (`src/jarvis/executor/root_executor.py`) via `RootAction` enum + strict parameter validation/regexes.
 3. **Device Stealth & Environment Hygiene**:
    - **NEVER** modify global Android debug properties (`ro.debuggable`, `persist.*`), **NEVER** downgrade SELinux (`setenforce 0`), and **NEVER** add closed-source APKs or AccessibilityService / Root / MediaProjection permissions to `android-overlay/`.
 4. **Execution-Layer Hard Guardrails**:
    - Sensitive operations (payments, transfers, deletions, uninstall, permission dialogs, external messages) MUST remain intercepted in `SafetyGuard` (`src/jarvis/security/guard.py`) on the execution side with one-time action-bound `approval_id` tokens.
    - Keep coordinate bounds validation (`CoordinateMapper`), `keyevent` allowlist, `max_steps`, and `dHash` deadlock breaking intact.
-5. **No Secrets in Git**:
-   - Never commit `.env`, API keys, Bearer tokens, screenshots (`captures/`), logs (`logs/`), `.venv/`, or compiled APKs.
+5. **No Secrets in Git or Client Payloads**:
+   - Never commit `.env`, `.daemon_token`, `.jarvis_model_state.json`, API keys, Bearer tokens, screenshots (`captures/`), logs (`logs/`), `.venv/`, or compiled APKs.
+   - `ModelRegistry.list_public_info()` and Hub APIs MUST ONLY return sanitized metadata (`ModelProfileInfo`), never API keys.
    - Keep Linux scripts (`deploy/*.sh`, `deploy/*.service`) in LF (`\n`) line endings (`.gitattributes` enforces this).
 
 ---
 
 ## 2. Verification Commands (Must Pass Before Pushing)
 ```powershell
-# Python lint & offline Mock/Dry-run unit tests (40 tests)
+# Python lint & offline Mock/Dry-run unit tests (58 tests)
 ruff check src tests tools
 pytest -v
 
-# Android Overlay APK build (requires JDK 21 + Android SDK 35)
+# Android Overlay unit tests + Debug & Release (R8) APK builds (requires JDK 21 + Android SDK 35)
 cd android-overlay
-./gradlew assembleDebug
+./gradlew testDebugUnitTest assembleDebug assembleRelease
 ```
 
 ---
 
 ## 3. Repository Map
-- `src/jarvis/executor/` — `DeviceDriver` ABC, `CoordinateMapper`, `RootExecutor` (whitelisted `su`), `FrameStreamBuffer` (L1 changed-frame settle), `AdbRootDriver`, `MockDriver`, `OnDeviceDaemonDriver` (skeleton).
+- `config/` — `safety_policy.yaml` (execution guardrails) and `models.yaml` (sanitized multi-provider model catalog).
+- `src/jarvis/executor/` — `DeviceDriver` ABC, `CoordinateMapper`, `RootExecutor` & `LocalRootExecutor` (whitelisted `su`), `FrameStreamBuffer` (L1/L2 changed-frame settle), `ScrcpyFrameStream` + `MJPEGFrameExtractor` (L2 H.264→MJPEG stream with L1 fallback), `AdbRootDriver`, `MockDriver`, `OnDeviceDaemonDriver`, and `daemon_server.py` (authenticated on-device REST server).
 - `src/jarvis/security/` — `SafetyGuard` (`config/safety_policy.yaml` + one-time `approval_id`), `LoopGuard` (`dHash` diff + step limit + deadlock breaker).
 - `src/jarvis/mcp_server/` — MCP SDK 2.x (`MCPServer`) supporting `stdio` (with embedded Phone Hub thread) and authenticated `streamable-http` (`BearerAuthMiddleware`).
-- `src/jarvis/hub/` — Cross-event-loop-safe `SessionHub` + Starlette WebSocket/REST + Mobile PWA (`src/jarvis/hub/static/index.html`) + stealth `capture_visibility` broadcast.
-- `src/jarvis/brain/` — `AgentOrchestrator`, `FastPathRouter`, `OpenAICompatibleVLMProvider`, `GroundingProvider` extension point, `AgyCliRunner` (headless `agy -p` for VPS), and `hub_worker.py`.
-- `android-overlay/` — Minimal open-source Kotlin floating capsule + Skydive-style bottom interaction sheet APK (`com.jarvis.overlay`).
-- `deploy/` — `setup_vps.sh`, `jarvis.service`, `VPS_DEPLOY_GUIDE.md`, `github-ci.yml.example`.
+- `src/jarvis/hub/` — Cross-event-loop-safe `SessionHub` + Starlette WebSocket/REST (`/api/snapshot`, `/api/models`, `/api/model`, `/api/openrouter/models`, `/api/voice`, `/ws`) + `VoiceTranscriber` + Mobile PWA (`src/jarvis/hub/static/index.html`) + stealth `capture_visibility` broadcast.
+- `src/jarvis/brain/` — `AgentOrchestrator`, `FastPathRouter`, `OpenAICompatibleVLMProvider`, `GeminiDirectVLMProvider` (Interactions API v1), `GroundingProvider`, `ModelRegistry` (dynamic selection + arbitrary OpenRouter slugs + live vision catalog cache), `CodexCliRunner` (headless `codex exec`), `AgyCliRunner` (headless `agy -p`), and `hub_worker.py`.
+- `android-overlay/` — Minimal open-source Kotlin floating capsule + bottom interaction sheet APK (`com.jarvis.overlay`, Release R8 ~1.94 MB) with URL/Token auto-split, Test Connection, inline model picker + OpenRouter search, and `/api/voice` fallback.
+- `deploy/` — `setup_vps.sh`, `start_on_device_daemon.sh`, `jarvis.service`, `VPS_DEPLOY_GUIDE.md`, `github-ci.yml.example`.
 - `tools/` — `adb_check.py`, `calibrate_coords.py`, `collect_logcat.py`, `cleanup_check.py`, `setup_github.ps1`.
-- `tests/` — Full offline unit test suite (no device required).
+- `tests/` — Full offline unit test suite (58 tests, zero device required).
