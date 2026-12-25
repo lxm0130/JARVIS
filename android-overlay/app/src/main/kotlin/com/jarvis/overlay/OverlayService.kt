@@ -300,7 +300,7 @@ class OverlayService : Service() {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg("#DD111827", 24, "#5564748B", 1)
+            background = roundedBg("#F214121D", 24, "#997E6B90", 1)
             setPadding(dp(12), dp(8), dp(14), dp(8))
             elevation = dp(8).toFloat()
         }
@@ -308,7 +308,11 @@ class OverlayService : Service() {
         pillDot = View(this).apply {
             background = roundedBg("#F59E0B", 5)
         }
-        pill.addView(pillDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+        listOf(6, 14, 20, 10, 15).forEachIndexed { i, h ->
+            pill.addView(View(this).apply {
+                background = roundedBg(if (i < 3) "#FFC5A5" else "#C0A9FF", 3)
+            }, LinearLayout.LayoutParams(dp(3), dp(h)).apply { marginEnd = dp(2) })
+        }
 
         pillLabel = TextView(this).apply {
             text = "JARVIS"
@@ -316,7 +320,9 @@ class OverlayService : Service() {
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
         }
-        pill.addView(pillLabel)
+        pillLabel.letterSpacing = .12f
+        pill.addView(pillLabel, LinearLayout.LayoutParams(-2,-2).apply { marginStart=dp(6) })
+        pill.addView(pillDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(9) })
 
         var downRawX = 0f
         var downRawY = 0f
@@ -368,7 +374,7 @@ class OverlayService : Service() {
     private fun buildExpandedSheet(): LinearLayout {
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg("#F00F172A", 22, "#4494A3B8", 1)
+            background = roundedBg("#FC181621", 28, "#665B536F", 1)
             setPadding(dp(12), dp(10), dp(12), dp(12))
             elevation = dp(12).toFloat()
         }
@@ -393,7 +399,7 @@ class OverlayService : Service() {
         }
         header.addView(headerStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        ttsToggleBtn = makeHeaderChip(if (ttsEnabled) "🔊" else "🔇", "#1E293B", "#CBD5E1") {
+        ttsToggleBtn = makeHeaderChip(if (ttsEnabled) "朗读开" else "朗读关", "#2C293F", "#CBD5E1") {
             ttsEnabled = !ttsEnabled
             OverlayPrefs.setTtsEnabled(this, ttsEnabled)
             updateTtsButton()
@@ -409,7 +415,7 @@ class OverlayService : Service() {
             marginEnd = dp(6)
         })
 
-        val collapseBtn = makeHeaderChip("收起", "#1E293B", "#94A3B8") {
+        val collapseBtn = makeHeaderChip("收起", "#2C293F", "#BAB3CC") {
             setExpanded(false)
         }
         header.addView(collapseBtn)
@@ -422,11 +428,11 @@ class OverlayService : Service() {
             setPadding(dp(2), 0, dp(2), dp(6))
         }
         modelChipBtn = TextView(this).apply {
-            text = "🤖 模型：未加载 ▾"
+            text = "模型：未加载 ▾"
             textSize = 12f
-            setTextColor(Color.parseColor("#93C5FD"))
-            background = roundedBg("#172554", 12, "#3B82F6", 1)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setTextColor(Color.parseColor("#FFD1B6"))
+            background = roundedBg("#392E3A", 12, "#C7A4FF", 1)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener {
@@ -446,7 +452,7 @@ class OverlayService : Service() {
         }
         modelPickerScroll = ScrollView(this).apply {
             visibility = View.GONE
-            background = roundedBg("#0B1220", 14, "#334155", 1)
+            background = roundedBg("#171522", 14, "#49405E", 1)
             addView(modelPickerContainer)
         }
         sheet.addView(
@@ -479,7 +485,7 @@ class OverlayService : Service() {
         }
         listOf("回到桌面", "返回", "向下滑", "打开 com.android.settings").forEach { cmd ->
             val label = if (cmd.startsWith("打开")) "系统设置" else cmd
-            val chip = makeHeaderChip(label, "#1E293B", "#CBD5E1") {
+            val chip = makeHeaderChip(label, "#2C293F", "#CBD5E1") {
                 hubClient?.sendUserMessage(cmd, "text")
             }
             quickRow.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -496,13 +502,13 @@ class OverlayService : Service() {
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg("#1E293B", 24, "#4464748B", 1)
+            background = roundedBg("#2C293F", 24, "#44AFA6C5", 1)
             setPadding(dp(12), dp(4), dp(6), dp(4))
         }
 
         inputEdit = EditText(this).apply {
-            hint = "输入或语音下达指令..."
-            setHintTextColor(Color.parseColor("#64748B"))
+            hint = "想让我做什么？"
+            setHintTextColor(Color.parseColor("#AFA6C5"))
             setTextColor(Color.parseColor("#F8FAFC"))
             background = null
             textSize = 14f
@@ -520,20 +526,21 @@ class OverlayService : Service() {
         composer.addView(inputEdit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         micBtn = TextView(this).apply {
-            text = "🎤"
+            text = "声"
+            setTextColor(Color.WHITE)
             textSize = 16f
             gravity = Gravity.CENTER
-            background = roundedBg("#334155", 18)
+            background = roundedBg("#49405E", 18)
             setOnClickListener { toggleVoiceInput() }
         }
         composer.addView(micBtn, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) })
 
         val sendBtn = TextView(this).apply {
-            text = "➤"
+            text = "↑"
             textSize = 16f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            background = roundedBg("#2563EB", 18)
+            background = roundedBg("#775498", 18)
             setOnClickListener { sendCurrentInput() }
         }
         composer.addView(sendBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
@@ -547,7 +554,7 @@ class OverlayService : Service() {
             text = label
             textSize = 12f
             setTextColor(Color.parseColor(textHex))
-            background = roundedBg(bgHex, 14, "#3394A3B8", 1)
+            background = roundedBg(bgHex, 14, "#33BAB3CC", 1)
             setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener { onClick() }
         }
@@ -573,6 +580,9 @@ class OverlayService : Service() {
             savedPillY = layoutParams.y
             collapsedPill.visibility = View.GONE
             expandedSheet.visibility = View.VISIBLE
+            expandedSheet.translationY = dp(22).toFloat()
+            expandedSheet.alpha = 0f
+            expandedSheet.animate().alpha(1f).translationY(0f).setDuration(190).start()
 
             val screenW = resources.displayMetrics.widthPixels
             layoutParams.width = screenW - dp(20)
@@ -603,7 +613,7 @@ class OverlayService : Service() {
 
     private fun updateTtsButton() {
         if (::ttsToggleBtn.isInitialized) {
-            ttsToggleBtn.text = if (ttsEnabled) "🔊" else "🔇"
+            ttsToggleBtn.text = if (ttsEnabled) "朗读开" else "朗读关"
         }
     }
 
@@ -612,9 +622,9 @@ class OverlayService : Service() {
         val active = availableModels.firstOrNull { it.id == activeModelId }
         val arrow = if (isModelPickerOpen) "▴" else "▾"
         modelChipBtn.text = when {
-            active != null -> "🤖 ${active.label} $arrow"
-            availableModels.isNotEmpty() -> "🤖 选择模型 $arrow"
-            else -> "🤖 模型列表加载中 $arrow"
+            active != null -> "${active.label} $arrow"
+            availableModels.isNotEmpty() -> "选择模型 $arrow"
+            else -> "模型列表加载中 $arrow"
         }
 
         modelPickerScroll.visibility = if (isModelPickerOpen && availableModels.isNotEmpty()) {
@@ -630,12 +640,12 @@ class OverlayService : Service() {
         val orBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg("#131C2E", 10, "#3B82F6", 1)
+            background = roundedBg("#131C2E", 10, "#C7A4FF", 1)
             setPadding(dp(8), dp(4), dp(4), dp(4))
         }
         val orEdit = EditText(this).apply {
             hint = "OpenRouter 任意 ID 或搜词..."
-            setHintTextColor(Color.parseColor("#64748B"))
+            setHintTextColor(Color.parseColor("#AFA6C5"))
             setTextColor(Color.parseColor("#F8FAFC"))
             setText(orInputDraft)
             background = null
@@ -645,7 +655,7 @@ class OverlayService : Service() {
         }
         orBar.addView(orEdit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val useBtn = makeHeaderChip("使用", "#2563EB", "#FFFFFF") {
+        val useBtn = makeHeaderChip("使用", "#775498", "#FFFFFF") {
             val slug = orEdit.text.toString().trim()
             orInputDraft = slug
             if (slug.isEmpty()) {
@@ -667,7 +677,7 @@ class OverlayService : Service() {
             },
         )
 
-        val searchBtn = makeHeaderChip("搜库", "#1E293B", "#93C5FD") {
+        val searchBtn = makeHeaderChip("搜库", "#2C293F", "#FFD1B6") {
             val q = orEdit.text.toString().trim()
             orInputDraft = q
             orSearchStatus = "正在搜索 OpenRouter 视觉模型..."
@@ -697,7 +707,7 @@ class OverlayService : Service() {
             val statusTv = TextView(this).apply {
                 text = orSearchStatus
                 textSize = 11f
-                setTextColor(Color.parseColor("#93C5FD"))
+                setTextColor(Color.parseColor("#FFD1B6"))
                 setPadding(dp(4), 0, dp(4), dp(4))
             }
             modelPickerContainer.addView(statusTv)
@@ -706,7 +716,7 @@ class OverlayService : Service() {
         for (hit in orSearchResults) {
             val hitRow = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = roundedBg("#172554", 10, "#2563EB", 1)
+                background = roundedBg("#392E3A", 10, "#775498", 1)
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 setOnClickListener {
                     hideKeyboard()
@@ -728,7 +738,7 @@ class OverlayService : Service() {
                 val ctxText = if (hit.contextLength > 0) " · ${hit.contextLength / 1000}k ctx" else ""
                 text = "${hit.name}$ctxText"
                 textSize = 10.5f
-                setTextColor(Color.parseColor("#93C5FD"))
+                setTextColor(Color.parseColor("#FFD1B6"))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -748,7 +758,7 @@ class OverlayService : Service() {
                 orientation = LinearLayout.VERTICAL
                 background = when {
                     isSelected -> roundedBg("#1E3A8A", 10, "#60A5FA", 1)
-                    item.available -> roundedBg("#1E293B", 10, "#334155", 1)
+                    item.available -> roundedBg("#2C293F", 10, "#49405E", 1)
                     else -> roundedBg("#111827", 10, "#1F2937", 1)
                 }
                 setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -778,7 +788,7 @@ class OverlayService : Service() {
                         when {
                             isSelected -> "#EFF6FF"
                             item.available -> "#E2E8F0"
-                            else -> "#64748B"
+                            else -> "#AFA6C5"
                         }
                     )
                 )
@@ -790,7 +800,7 @@ class OverlayService : Service() {
                     "${item.provider} · 不可用（${item.unavailableReason.ifBlank { "未配置" }}）"
                 }
                 textSize = 10.5f
-                setTextColor(Color.parseColor(if (item.available) "#94A3B8" else "#F87171"))
+                setTextColor(Color.parseColor(if (item.available) "#BAB3CC" else "#F87171"))
             }
 
             row.addView(title)
@@ -818,8 +828,8 @@ class OverlayService : Service() {
         val colorHex = when {
             pendingApprovals.isNotEmpty() -> "#F59E0B"
             !isConnected -> "#EF4444"
-            runningGoal != null -> "#3B82F6"
-            else -> "#22C55E"
+            runningGoal != null -> "#C7A4FF"
+            else -> "#76E4BC"
         }
         pillDot.background = roundedBg(colorHex, 5)
         headerDot.background = roundedBg(colorHex, 5)
@@ -847,15 +857,15 @@ class OverlayService : Service() {
                         msg.kind == "alert" -> "#FECACA"
                         msg.role == "user" -> "#FFFFFF"
                         msg.role == "assistant" -> "#E2E8F0"
-                        else -> "#94A3B8"
+                        else -> "#BAB3CC"
                     }
                 )
             )
             background = when {
                 msg.kind == "alert" -> roundedBg("#451A1A", 12, "#7F1D1D", 1)
-                msg.role == "user" -> roundedBg("#2563EB", 14)
-                msg.role == "assistant" -> roundedBg("#1E293B", 14, "#334155", 1)
-                else -> roundedBg("#141E2E", 12)
+                msg.role == "user" -> roundedBg("#775498", 14)
+                msg.role == "assistant" -> roundedBg("#2C293F", 14, "#49405E", 1)
+                else -> roundedBg("#201D2E", 12)
             }
             setPadding(dp(10), dp(6), dp(10), dp(6))
             maxWidth = (resources.displayMetrics.widthPixels * 0.78f).toInt()
@@ -895,7 +905,7 @@ class OverlayService : Service() {
             val approveBtn = Button(this).apply {
                 text = "允许本次执行"
                 setTextColor(Color.parseColor("#052E16"))
-                background = roundedBg("#22C55E", 10)
+                background = roundedBg("#76E4BC", 10)
                 setOnClickListener { hubClient?.sendApproval(item.approvalId, true) }
             }
             val rejectBtn = Button(this).apply {
@@ -983,7 +993,7 @@ class OverlayService : Service() {
 
     private fun setRecordingUi(active: Boolean) {
         isRecording = active
-        micBtn.background = roundedBg(if (active) "#EF4444" else "#334155", 18)
+        micBtn.background = roundedBg(if (active) "#EF4444" else "#49405E", 18)
         if (active) {
             headerStatus.text = "JARVIS · 正在聆听..."
         }

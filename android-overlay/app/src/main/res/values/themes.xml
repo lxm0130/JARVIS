@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.JARVISOverlay" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.JARVISOverlay" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#14121D</item>
+        <item name="android:navigationBarColor">#14121D</item>
+        <item name="android:windowBackground">#14121D</item>
+    </style>
 </resources>

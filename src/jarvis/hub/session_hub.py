@@ -89,6 +89,14 @@ class SessionHub:
             insert_at = last_or + 1
         self._available_models.insert(insert_at, info)
 
+    async def refresh_phone_models(self, models: list[ModelProfileInfo], selected: str) -> None:
+        self._available_models = models
+        if any(m.id == selected and m.available for m in models):
+            await self.set_active_model(selected)
+        else:
+            self._active_model_id = ""
+            await self.broadcast({"type": "snapshot", "data": self.snapshot().model_dump()})
+
     async def select_custom_openrouter_model(self, raw_slug: str) -> ModelProfileInfo:
         """Dynamically register and switch to ANY OpenRouter model slug (e.g. `google/gemini-3-flash-preview`)."""
         if self._custom_openrouter_resolver is None:

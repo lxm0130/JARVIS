@@ -17,6 +17,23 @@ bash deploy/termux.sh install
 
 ## 2. 配置和启动
 
+### 推荐：使用 Android 胶囊 0.2.0 或更高版本
+
+首次配对请在手机 Termux 私下查看 Hub 令牌（不要分享输出或截图）：
+
+~~~bash
+grep '^JARVIS_MCP_AUTH_TOKEN=' ~/.local/state/jarvis/.env
+~~~
+
+启动服务后，在应用「连接 → 使用本机 Termux」中粘贴等号后面的值，点「测试并保存连接」。然后在「模型」中选平台、填写模型 ID 与 API Key、点「保存并使用」。下方列表可切换模型，悬浮面板也可切换。首次配对后无需编辑环境文件。若之前连接 VPS，回「胶囊」启动或重启悬浮服务，让连接生效。
+
+- 仅手机独立模式的 127.0.0.1:8765 接收密钥。旧版服务需同时升级 deploy/standalone.py 与 src 并重启。远程模式仅选择服务器已经配置的模型。
+- 支持 OpenRouter、OpenAI、Gemini、Qwen（百炼北京）及 DeepSeek 接口预留。使用模型供应商实际开放的 ID；纯文本模型不能看屏。保存成功不代表密钥有效或支持图像。
+- 每个平台共享一枚 Key，留空沿用此前在应用保存的 Key。替换会影响该平台全部已保存模型。选择该平台并点「移除」可删除应用保存的配置，不会撤销供应商处的 Key，也不删除已有环境变量。
+- Key 以明文存放于 Termux 私有目录 ~/.local/state/jarvis/.phone-providers.json（权限 600）。不是硬件加密；不要分享目录、备份到公开位置或运行不可信的 Termux 脚本。密钥不写入 APK 的偏好设置或模型列表。仅在确认本机服务可信时录入。
+
+### 可选：手动设置环境变量
+
 在手机本地用编辑器打开 **~/.local/state/jarvis/.env**（例如安装 nano 后执行下列命令）。不要把此文件、编辑器截图或 Token 发给他人。
 
 ~~~bash
@@ -66,3 +83,7 @@ bash deploy/termux.sh boot-off   # 仅撤销本工具的自启钩子
 - Windows：Ruff、59 项 pytest（含真实 Hub + Mock 设备的双进程生命周期、占用端口保护、鉴权与配置复用），以及 Overlay 的 testDebugUnitTest、assembleDebug、assembleRelease。
 - Sony XQ-FS72：通过 ADB 在 Termux 应用身份下安装，Python 3.14.11，MCP 2.4.1。处理原生 maturin 后端缺失并编译 pydantic-core、jiter 后重跑安装成功，pip check 无冲突。真机启动、重复启动、重启、重复停止、前台读取通过。无凭证访问 /v1/health 和 /api/snapshot 均返回 401。配置权限 600，自启脚本权限 700。
 - 已手动执行真实启动钩子，未重启整机；未验证系统广播、长期息屏存活、悬浮球切换和真实付费模型推理。
+
+## OpenRouter 目录（胶囊 0.3.0+）
+
+模型 → OpenRouter → 浏览全部 OpenRouter 模型。默认仅视觉，关掉开关可看非视觉模型。支持按厂商、名称或 ID 搜索，刷新会绕过缓存。选择后点「保存并使用」，密钥只需首次填写。重复添加可保留多个常用 ID；目录不代表账号实际权限。远程模式需服务器已有密钥，点目录条目直接切换。

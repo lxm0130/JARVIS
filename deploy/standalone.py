@@ -44,6 +44,7 @@ def environment():
     env.update(
         JARVIS_DAEMON_BASE_URL=f"http://{HOST}:9009",
         JARVIS_HUB_ENABLED="true",
+        JARVIS_PHONE_KEYS="true",
         JARVIS_MODELS_CONFIG_PATH=str(ROOT / "config/models.yaml"),
         JARVIS_SAFETY_POLICY_PATH=str(ROOT / "config/safety_policy.yaml"),
         NO_PROXY="localhost,127.0.0.1",

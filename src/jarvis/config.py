@@ -56,6 +56,7 @@ class JarvisSettings(BaseSettings):
     # Brain layer: "openai" (OpenRouter/OpenAI), "gemini" (direct Interactions API), "codex" (Codex CLI), or "agy"
     brain_backend: Literal["openai", "gemini", "codex", "agy"] = "openai"
     models_config_path: Path = Path("config/models.yaml")
+    phone_keys: bool = False
     model_state_path: Path = Path(".jarvis_model_state.json")
     active_model_id: str = ""
     agy_command: str = "agy"

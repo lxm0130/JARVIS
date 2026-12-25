@@ -536,6 +536,7 @@ def run_server(settings: JarvisSettings | None = None, *, with_agent_worker: boo
             hub,
             auth_token=cfg.mcp_auth_token,
             mcp_app=mcp_asgi,
+            phone_registry=registry if cfg.phone_keys and cfg.mcp_host == "127.0.0.1" else None,
             voice_transcriber=create_voice_transcriber(cfg),
         )
         if cfg.hub_enabled

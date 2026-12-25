@@ -43,3 +43,6 @@ android-overlay/app/build/
 android-overlay/.idea/
 *.apk
 *.aab
+
+# Local Termux provider credentials
+.phone-providers.json

@@ -124,7 +124,7 @@ def start_hub_agent_worker(
                     registry=resolved_registry,
                 )
             except Exception as exc:
-                await hub.post_assistant_reply(f"执行出错：{exc}", kind="alert")
+                await hub.post_assistant_reply(f"执行出错：{type(exc).__name__}，请检查模型、密钥和网络。" if settings.phone_keys else f"执行出错：{exc}", kind="alert")
 
     prev_lifespan: Any = app.router.lifespan_context
 

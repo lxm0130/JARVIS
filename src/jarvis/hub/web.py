@@ -41,6 +41,7 @@ def build_hub_app(
     *,
     auth_token: str = "",
     mcp_app: ASGIApp | None = None,
+    phone_registry: Any = None,
     voice_transcriber: VoiceTranscriber | None = None,
 ) -> Starlette:
     """Build a unified ASGI app hosting the Mobile PWA (/), WebSocket (/ws), REST (/api/*),
@@ -98,6 +99,24 @@ def build_hub_app(
                 "models": [m.model_dump() for m in hub.available_models],
             }
         )
+
+    async def phone_provider(request: Request) -> JSONResponse:
+        if (not phone_registry or not auth_token or not request.client
+                or request.client.host != "127.0.0.1"
+                or not _token_valid(request.headers.get("authorization", ""), "Bearer " + auth_token)):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or set(body) - {"provider", "model", "key", "remove"}:
+                raise ValueError
+            fields = [body.get(k, "") for k in ("provider", "model", "key")]
+            if not all(isinstance(v, str) for v in fields):
+                raise ValueError
+            selected = phone_registry.configure_phone(*fields, remove=body.get("remove") is True)
+            await hub.refresh_phone_models(phone_registry.list_public_info(), selected)
+        except (ValueError, OSError):
+            return JSONResponse({"error": "Invalid provider settings"}, status_code=400)
+        return await get_models(request)
 
     async def post_select_model(request: Request) -> JSONResponse:
         if not _token_valid(_extract_http_token(request), auth_token):
@@ -244,6 +263,7 @@ def build_hub_app(
         Route("/manifest.json", manifest, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
         Route("/api/snapshot", get_snapshot, methods=["GET"]),
+        Route("/api/phone/provider", phone_provider, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
         Route("/api/model", post_select_model, methods=["POST"]),
         Route("/api/openrouter/models", get_openrouter_models, methods=["GET"]),

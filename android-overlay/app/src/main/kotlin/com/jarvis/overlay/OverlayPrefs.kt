@@ -141,7 +141,7 @@ object OverlayPrefs {
     fun load(context: Context): OverlayConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return OverlayConfig(
-            baseUrl = prefs.getString(KEY_BASE_URL, "http://192.168.1.224:8765") ?: "",
+            baseUrl = prefs.getString(KEY_BASE_URL, "http://127.0.0.1:8765") ?: "",
             token = prefs.getString(KEY_TOKEN, "") ?: "",
             ttsEnabled = prefs.getBoolean(KEY_TTS, false),
         )

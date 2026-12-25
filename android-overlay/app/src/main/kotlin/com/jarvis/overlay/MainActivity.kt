@@ -1,5 +1,8 @@
 package com.jarvis.overlay
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -54,15 +57,16 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFF3B82F6),
-                    background = Color(0xFF0B0F17),
-                    surface = Color(0xFF131B2C),
+                    primary = Color(0xFFFFC5A5), onPrimary = Color(0xFF241923), onSurface = Color(0xFFF8F4FF),
+                    background = Color(0xFF14121D),
+                    surface = Color(0xFF211F30),
                 )
             ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0B0F17)) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF14121D)) {
                     JarvisSetupScreen()
                 }
             }
@@ -74,13 +78,14 @@ class MainActivity : ComponentActivity() {
 private fun JarvisSetupScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var page by remember { mutableStateOf(0) }
     val initial = remember { OverlayPrefs.load(context) }
 
     var urlText by remember { mutableStateOf(initial.baseUrl) }
     var tokenText by remember { mutableStateOf(initial.token) }
     var ttsEnabled by remember { mutableStateOf(initial.ttsEnabled) }
     var running by remember { mutableStateOf(OverlayService.isRunning) }
-    var statusBanner by remember { mutableStateOf("粘贴 VPS 或局域网的 JARVIS 链接（地址栏或令牌栏均支持 ?token= 自动拆分）") }
+    var statusBanner by remember { mutableStateOf("首次使用请先在「连接」中配置 Hub。") }
 
     var testingConnection by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
@@ -116,48 +121,64 @@ private fun JarvisSetupScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0F17))
-            .verticalScroll(rememberScrollState())
+            .background(Color(0xFF14121D))
+            .systemBarsPadding().imePadding()
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Spacer(modifier = Modifier.height(12.dp))
-        Text("JARVIS 悬浮交互框", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFFEEF2FF))
-        Text(
-            "零无障碍权限 · 零 Root 权限 · 零录屏权限 · 截屏自动隐身",
-            fontSize = 12.sp,
-            color = Color(0xFF94A3B8)
-        )
-
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("JARVIS", fontSize=26.sp, fontWeight=FontWeight.Bold,letterSpacing=3.sp)
+            Text(if(urlText.trimEnd('/')==PHONE) "本机  /  Termux" else "远程  /  Hub",
+                fontSize=12.sp, color=Color(0xFFBDB4D7))
+        }
+        Row(Modifier.fillMaxWidth().background(Color(0xFF211F30), RoundedCornerShape(28.dp)).padding(4.dp)) {
+            listOf("胶囊","模型","连接").forEachIndexed { index, title ->
+                Text(title,Modifier.weight(1f).background(if(page==index) Color(0xFF49405E) else Color.Transparent,
+                    RoundedCornerShape(24.dp)).clickable { page=index }.padding(vertical=12.dp),
+                    textAlign=androidx.compose.ui.text.style.TextAlign.Center,
+                    color=if(page==index) Color.White else Color(0xFFB4B1CB),fontSize=15.sp)
+            }
+        }
+        androidx.compose.runtime.key(page) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        if(page==1) {
+            Studio(urlText.trim().trimEnd('/'), tokenText.trim()) { page=2 }
+        } else if(page==2) {
+            Text("连接到哪里？",fontSize=22.sp,fontWeight=FontWeight.Bold)
+            Text("本机使用 127.0.0.1，远程可粘贴完整 Hub 链接。",fontSize=13.sp,color=Color(0xFFB4B1CB))
+            OutlinedButton(onClick={if(urlText!=PHONE) tokenText=""; urlText=PHONE;testResult=null}) {Text("使用本机 Termux")}
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131B2C)),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF211F30)),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("连接配置", fontWeight = FontWeight.SemiBold, color = Color(0xFFE2E8F0))
+                Text("Hub 服务", fontWeight = FontWeight.SemiBold, color = Color(0xFFE2E8F0))
 
                 OutlinedTextField(
                     value = urlText,
                     onValueChange = { raw ->
                         testResult = null
                         if (raw.contains("token=", ignoreCase = true)) {
-                            val parsed = UrlTokenParser.parseUrlInput(raw, tokenText)
+                            val parsed = UrlTokenParser.parseUrlInput(raw, "")
                             urlText = parsed.baseUrl
                             tokenText = parsed.token
                             if (parsed.extractedUrlAndToken) {
                                 statusBanner = "已自动从链接中提取服务器地址与 Token"
                             }
                         } else {
+                            if(raw.trimEnd('/')!=urlText.trimEnd('/')) tokenText=""
                             urlText = raw
                         }
                     },
-                    label = { Text("JARVIS Hub 地址（Tailscale / LAN）") },
+                    label = { Text("Hub 地址") },
                     placeholder = { Text("https://xxx.ts.net 或 http://100.x.y.z:8765") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF3B82F6),
-                        unfocusedBorderColor = Color(0xFF334155),
+                        focusedBorderColor = Color(0xFFFFC5A5),
+                        unfocusedBorderColor = Color(0xFF514B65),
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
                     ),
@@ -180,12 +201,14 @@ private fun JarvisSetupScreen() {
                             tokenText = raw
                         }
                     },
-                    label = { Text("访问令牌（JARVIS_MCP_AUTH_TOKEN）") },
+                    label = { Text("Hub 访问令牌") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Password),
                     placeholder = { Text("直接粘贴 Token 或完整带 ?token= 链接") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF3B82F6),
-                        unfocusedBorderColor = Color(0xFF334155),
+                        focusedBorderColor = Color(0xFFFFC5A5),
+                        unfocusedBorderColor = Color(0xFF514B65),
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
                     ),
@@ -220,12 +243,12 @@ private fun JarvisSetupScreen() {
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (testingConnection) "正在测试连接..." else "测试连接 (GET /api/snapshot)")
+                    Text(if (testingConnection) "正在测试连接..." else "测试并保存连接")
                 }
 
                 testResult?.let { res ->
                     Text(
-                        text = if (res.ok) "✅ ${res.message}" else "❌ ${res.message}",
+                        text = if (res.ok) "${res.message}" else "${res.message}",
                         fontSize = 12.5.sp,
                         color = if (res.ok) Color(0xFF86EFAC) else Color(0xFFFCA5A5),
                     )
@@ -233,59 +256,15 @@ private fun JarvisSetupScreen() {
             }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF131B2C)),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("最小权限检查", fontWeight = FontWeight.SemiBold, color = Color(0xFFE2E8F0))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (hasOverlayPerm) "✅ 悬浮窗权限已授予" else "⚠️ 需要悬浮窗权限",
-                        color = if (hasOverlayPerm) Color(0xFF86EFAC) else Color(0xFFFDE68A),
-                        fontSize = 14.sp
-                    )
-                    OutlinedButton(onClick = {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:${context.packageName}")
-                        )
-                        overlayLauncher.launch(intent)
-                    }) {
-                        Text("去授权")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (hasAudioPerm) "✅ 麦克风语音权限已授予" else "🎤 语音输入权限（可选）",
-                        color = if (hasAudioPerm) Color(0xFF86EFAC) else Color(0xFFCBD5E1),
-                        fontSize = 14.sp
-                    )
-                    OutlinedButton(onClick = {
-                        val req = mutableListOf(Manifest.permission.RECORD_AUDIO)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            req.add(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        permLauncher.launch(req.toTypedArray())
-                    }) {
-                        Text("授权")
-                    }
+        } else {
+            Wave(running)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                listOf("管理模型" to 1,"配置连接" to 2).forEach { (title,index) ->
+                    Text(title+"    ↗",Modifier.weight(1f).background(Color(0xFF2C293F),RoundedCornerShape(18.dp))
+                        .clickable{ page=index }.padding(16.dp),color=Color(0xFFEADFFF),fontSize=14.sp)
                 }
             }
-        }
-
-        Text(statusBanner, fontSize = 12.sp, color = Color(0xFF94A3B8))
+        Text(statusBanner, fontSize = 12.sp, color = Color(0xFFB4B1CB))
 
         Button(
             onClick = {
@@ -295,6 +274,10 @@ private fun JarvisSetupScreen() {
                     return@Button
                 }
                 val (cleanUrl, cleanTok) = normalizeInputs()
+                if(cleanUrl.isBlank() || (cleanUrl.trimEnd('/')==PHONE && cleanTok.isBlank())) {
+                    page=2
+                    return@Button
+                }
                 OverlayPrefs.save(context, OverlayConfig(cleanUrl, cleanTok, ttsEnabled))
 
                 val svcIntent = Intent(context, OverlayService::class.java).apply {
@@ -304,14 +287,14 @@ private fun JarvisSetupScreen() {
                 running = true
                 statusBanner = "悬浮胶囊已启动！点击屏幕边缘「JARVIS」胶囊即可展开交互框。"
             },
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFC5A5)),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
         ) {
             Text(
-                if (running) "保存配置并重启悬浮框" else "启动悬浮交互框",
+                if (running) "应用设置并重启胶囊" else "启动胶囊",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -332,8 +315,63 @@ private fun JarvisSetupScreen() {
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Text("停止悬浮框", color = Color(0xFFFCA5A5))
+                Text("停止胶囊", color = Color(0xFFFCA5A5))
             }
+        }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF211F30)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("权限管理", fontWeight = FontWeight.SemiBold, color = Color(0xFFE2E8F0))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (hasOverlayPerm) "悬浮窗权限已授予" else "需要悬浮窗权限",
+                        color = if (hasOverlayPerm) Color(0xFF86EFAC) else Color(0xFFFDE68A),
+                        fontSize = 14.sp
+                    )
+                    OutlinedButton(onClick = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        overlayLauncher.launch(intent)
+                    }) {
+                        Text("去授权")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (hasAudioPerm) "麦克风语音权限已授予" else "🎤 语音输入权限（可选）",
+                        color = if (hasAudioPerm) Color(0xFF86EFAC) else Color(0xFFCBD5E1),
+                        fontSize = 14.sp
+                    )
+                    OutlinedButton(onClick = {
+                        val req = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            req.add(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        permLauncher.launch(req.toTypedArray())
+                    }) {
+                        Text("授权")
+                    }
+                }
+            }
+        }
+
+        }
+        }
         }
     }
 }

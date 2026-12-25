@@ -1,7 +1,7 @@
 """Model catalog registry resolving OpenRouter, direct Gemini, Codex CLI, and Antigravity profiles.
 
 Security guarantee:
-- API keys are resolved strictly on the server from environment variables / `.env`.
+- API keys are resolved strictly on the server from environment or an opt-in private phone store.
 - `list_public_info()` only exposes sanitized metadata (`ModelProfileInfo`), never secrets.
 """
 
@@ -64,6 +64,15 @@ class ModelProfile:
     command: str = ""
 
 
+PHONE_ENDPOINTS = {
+    "openrouter": "https://openrouter.ai/api/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "deepseek": "https://api.deepseek.com",
+}
+
+
 class ModelRegistry:
     """Loads `config/models.yaml`, checks runtime availability, persists selection, and builds runners."""
 
@@ -85,6 +94,53 @@ class ModelRegistry:
         self._or_catalog_cache: list[dict[str, Any]] | None = None
         self._or_catalog_fetched_at: float = 0.0
         self._load_persisted_custom_models()
+        self.phone_path = (state_path.with_name(".phone-providers.json")
+                           if settings.phone_keys and state_path else None)
+        self._phone: dict[str, dict] = {}
+        if self.phone_path and self.phone_path.exists():
+            self._phone = json.loads(self.phone_path.read_text(encoding="utf8"))
+            self._refresh_phone_models()
+
+    def _refresh_phone_models(self):
+        self._vlm_cache.clear()
+        for pid in list(self._order):
+            if pid.startswith("phone:"):
+                self._order.remove(pid)
+                del self._profiles[pid]
+        for name, item in self._phone.items():
+            for model in item["models"]:
+                pid = f"phone:{name}:{model}"
+                self._profiles[pid] = ModelProfile(
+                    id=pid, label=f"{name} · {model}", provider=name, model=model,
+                    backend="gemini" if name == "gemini" else "openai", base_url=PHONE_ENDPOINTS[name])
+                self._order.insert(0, pid)
+
+    def configure_phone(self, name: str, model: str, key: str, remove: bool = False) -> str:
+        import tempfile
+        if not self.phone_path or name not in PHONE_ENDPOINTS:
+            raise ValueError
+        updated = self._phone.copy()
+        if remove:
+            updated.pop(name, None)
+        else:
+            previous = updated.get(name, {})
+            key = key or previous.get("key", "")
+            if (not re.fullmatch(r"[!-~]{8,512}", key)
+                or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,119}", model)
+                or key in model or model.startswith(("sk-", "AIza"))):
+                raise ValueError
+            models = [m for m in previous.get("models", []) if m != model] + [model]
+            if len(models) > 50:
+                raise ValueError
+            updated[name] = {"models": models, "key": key}
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.phone_path.parent, delete=False) as out:
+            temp = Path(out.name)
+            json.dump(updated, out)
+        temp.replace(self.phone_path)
+        self._phone = updated
+        self._refresh_phone_models()
+        return self.resolve_initial_model_id() if remove else f"phone:{name}:{model}"
+
 
     @classmethod
     def from_settings(cls, settings: JarvisSettings, *, persist_state: bool = True) -> ModelRegistry:
@@ -179,6 +235,8 @@ class ModelRegistry:
         )
 
     def _resolve_api_key(self, profile: ModelProfile) -> str:
+        if profile.provider in self._phone and profile.base_url == PHONE_ENDPOINTS[profile.provider]:
+            return self._phone[profile.provider]["key"]
         if profile.api_key_env:
             env_val = os.environ.get(profile.api_key_env, "").strip()
             if env_val:
@@ -332,7 +390,7 @@ class ModelRegistry:
             or (now - self._or_catalog_fetched_at) > _CATALOG_TTL_SECONDS
         ):
             api_key = (
-                self.settings.openrouter_api_key.strip()
+                self._phone.get("openrouter", {}).get("key") or self.settings.openrouter_api_key.strip()
                 or os.environ.get("OPENROUTER_API_KEY", "").strip()
                 or self.settings.vlm_api_key.strip()
             )
@@ -351,7 +409,7 @@ class ModelRegistry:
                 modality_str = str(arch.get("modality") or "")
                 supports_vision = (
                     "image" in [str(m).lower() for m in modalities]
-                    or "image" in modality_str.lower()
+                    or "image" in modality_str.partition("->")[0].lower()
                 )
                 pricing = item.get("pricing") or {}
                 parsed.append(
@@ -374,7 +432,7 @@ class ModelRegistry:
             if q and q not in entry["id"].lower() and q not in entry["name"].lower():
                 continue
             results.append(entry)
-            if len(results) >= max(1, min(100, limit)):
+            if len(results) >= max(1, min(2000, limit)):
                 break
         return results
 
