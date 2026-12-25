@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,13 +73,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun JarvisSetupScreen() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val initial = remember { OverlayPrefs.load(context) }
 
     var urlText by remember { mutableStateOf(initial.baseUrl) }
     var tokenText by remember { mutableStateOf(initial.token) }
     var ttsEnabled by remember { mutableStateOf(initial.ttsEnabled) }
     var running by remember { mutableStateOf(OverlayService.isRunning) }
-    var statusBanner by remember { mutableStateOf("粘贴 VPS 或局域网的 JARVIS 链接（可带 ?token= 自动解析）") }
+    var statusBanner by remember { mutableStateOf("粘贴 VPS 或局域网的 JARVIS 链接（地址栏或令牌栏均支持 ?token= 自动拆分）") }
+
+    var testingConnection by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
 
     var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAudioPerm by remember {
@@ -97,6 +103,14 @@ private fun JarvisSetupScreen() {
         ActivityResultContracts.StartActivityForResult()
     ) {
         hasOverlayPerm = Settings.canDrawOverlays(context)
+    }
+
+    fun normalizeInputs(): Pair<String, String> {
+        val tokParsed = UrlTokenParser.parseTokenInput(tokenText, urlText)
+        val urlParsed = UrlTokenParser.parseUrlInput(tokParsed.baseUrl, tokParsed.token)
+        urlText = urlParsed.baseUrl
+        tokenText = urlParsed.token
+        return urlParsed.baseUrl to urlParsed.token
     }
 
     Column(
@@ -126,11 +140,14 @@ private fun JarvisSetupScreen() {
                 OutlinedTextField(
                     value = urlText,
                     onValueChange = { raw ->
-                        if (raw.contains("token=")) {
-                            val (parsedUrl, parsedToken) = OverlayPrefs.parsePastedUrl(raw, tokenText)
-                            urlText = parsedUrl
-                            tokenText = parsedToken
-                            statusBanner = "已自动从链接中提取服务器地址与 Token"
+                        testResult = null
+                        if (raw.contains("token=", ignoreCase = true)) {
+                            val parsed = UrlTokenParser.parseUrlInput(raw, tokenText)
+                            urlText = parsed.baseUrl
+                            tokenText = parsed.token
+                            if (parsed.extractedUrlAndToken) {
+                                statusBanner = "已自动从链接中提取服务器地址与 Token"
+                            }
                         } else {
                             urlText = raw
                         }
@@ -149,8 +166,22 @@ private fun JarvisSetupScreen() {
 
                 OutlinedTextField(
                     value = tokenText,
-                    onValueChange = { tokenText = it },
+                    onValueChange = { raw ->
+                        testResult = null
+                        val parsed = OverlayPrefs.parsePastedToken(raw, urlText)
+                        if (parsed.extractedUrlAndToken) {
+                            urlText = parsed.baseUrl
+                            tokenText = parsed.token
+                            statusBanner = "已自动从令牌栏粘贴的完整链接中拆分服务器地址与 Token"
+                        } else if (parsed.strippedTokenPrefix) {
+                            tokenText = parsed.token
+                            statusBanner = "已自动去除令牌前缀（如 token= / Bearer）"
+                        } else {
+                            tokenText = raw
+                        }
+                    },
                     label = { Text("访问令牌（JARVIS_MCP_AUTH_TOKEN）") },
+                    placeholder = { Text("直接粘贴 Token 或完整带 ?token= 链接") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color(0xFF3B82F6),
@@ -168,6 +199,36 @@ private fun JarvisSetupScreen() {
                 ) {
                     Text("AI 回复自动语音播报 (TTS)", color = Color(0xFFCBD5E1), fontSize = 14.sp)
                     Switch(checked = ttsEnabled, onCheckedChange = { ttsEnabled = it })
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (testingConnection) return@OutlinedButton
+                        val (cleanUrl, cleanTok) = normalizeInputs()
+                        testingConnection = true
+                        testResult = null
+                        scope.launch {
+                            val res = JarvisHubClient.testConnection(cleanUrl, cleanTok)
+                            testResult = res
+                            testingConnection = false
+                            if (res.ok) {
+                                OverlayPrefs.save(context, OverlayConfig(cleanUrl, cleanTok, ttsEnabled))
+                            }
+                        }
+                    },
+                    enabled = !testingConnection,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (testingConnection) "正在测试连接..." else "测试连接 (GET /api/snapshot)")
+                }
+
+                testResult?.let { res ->
+                    Text(
+                        text = if (res.ok) "✅ ${res.message}" else "❌ ${res.message}",
+                        fontSize = 12.5.sp,
+                        color = if (res.ok) Color(0xFF86EFAC) else Color(0xFFFCA5A5),
+                    )
                 }
             }
         }
@@ -233,9 +294,7 @@ private fun JarvisSetupScreen() {
                     statusBanner = "请先点击上方「悬浮窗权限 -> 去授权」"
                     return@Button
                 }
-                val (cleanUrl, cleanTok) = OverlayPrefs.parsePastedUrl(urlText, tokenText)
-                urlText = cleanUrl
-                tokenText = cleanTok
+                val (cleanUrl, cleanTok) = normalizeInputs()
                 OverlayPrefs.save(context, OverlayConfig(cleanUrl, cleanTok, ttsEnabled))
 
                 val svcIntent = Intent(context, OverlayService::class.java).apply {

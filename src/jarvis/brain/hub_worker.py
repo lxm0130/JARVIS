@@ -1,4 +1,12 @@
-"""Background Agent worker attached to SessionHub supporting both OpenAI VLM and Antigravity CLI (`agy`)."""
+"""Background Agent worker attached to SessionHub with dynamic runtime model selection.
+
+Supports live switching between:
+- Direct Gemini Interactions API (`gemini`)
+- OpenRouter / OpenAI-compatible VLM (`openai`)
+- OpenAI Codex CLI headless (`codex`)
+- Google Antigravity CLI headless (`agy`)
+while preserving zero-LLM millisecond Fast-Path execution for simple navigation commands.
+"""
 
 from __future__ import annotations
 
@@ -10,13 +18,77 @@ from typing import Any
 from starlette.applications import Starlette
 
 from jarvis.brain.agent import AgentOrchestrator
-from jarvis.brain.agy_runner import AgyCliRunner
 from jarvis.brain.fast_path import FastPathRouter
 from jarvis.brain.mcp_client import InProcessControlClient
-from jarvis.brain.vlm_provider import OpenAICompatibleVLMProvider
+from jarvis.brain.model_registry import ModelRegistry
 from jarvis.config import JarvisSettings
 from jarvis.hub.session_hub import SessionHub
 from jarvis.mcp_server.server import AtomicControlService
+
+
+async def dispatch_hub_message(
+    text: str,
+    *,
+    hub: SessionHub,
+    service: AtomicControlService,
+    settings: JarvisSettings,
+    registry: ModelRegistry,
+) -> None:
+    """Route a single phone-box user instruction via Fast-Path or the currently selected model."""
+    client = InProcessControlClient(service)
+    fast_path = FastPathRouter()
+
+    # Keep sub-second Fast-Path regardless of which LLM backend is selected
+    if settings.enable_fast_path and fast_path.match(text) is not None:
+        orchestrator = AgentOrchestrator(
+            client=client,
+            vlm=None,
+            hub=hub,
+            max_steps=settings.max_steps,
+            stuck_threshold=settings.stuck_threshold,
+            min_dhash_diff=settings.min_dhash_diff,
+            post_action_wait_ms=settings.post_action_wait_ms,
+            enable_fast_path=True,
+        )
+        await orchestrator.run(text)
+        return
+
+    active_id = hub.active_model_id or registry.resolve_initial_model_id()
+    profile = registry.get_profile(active_id)
+    if profile is None:
+        await hub.post_assistant_reply(
+            "未选择有效模型配置，请在界面顶部先选择一个可用模型。",
+            kind="alert",
+        )
+        return
+
+    avail, reason = registry.check_availability(profile)
+    if not avail:
+        await hub.post_assistant_reply(
+            f"当前模型 [{profile.label}] 不可用（{reason}）。"
+            "请在界面顶部切换其他已就绪模型，或在服务端 .env 补齐对应配置。",
+            kind="alert",
+        )
+        return
+
+    if profile.backend in ("codex", "agy"):
+        runner = registry.create_cli_runner(profile.id, hub=hub)
+        await runner.run(text, model_label=profile.label)
+        return
+
+    vlm = registry.get_vlm_provider(profile.id)
+    await hub.post_assistant_reply(f"正在使用 [{profile.label}] 处理：{text}", kind="step")
+    orchestrator = AgentOrchestrator(
+        client=client,
+        vlm=vlm,
+        hub=hub,
+        max_steps=settings.max_steps,
+        stuck_threshold=settings.stuck_threshold,
+        min_dhash_diff=settings.min_dhash_diff,
+        post_action_wait_ms=settings.post_action_wait_ms,
+        enable_fast_path=False,
+    )
+    await orchestrator.run(text)
 
 
 def start_hub_agent_worker(
@@ -25,54 +97,30 @@ def start_hub_agent_worker(
     hub: SessionHub,
     service: AtomicControlService,
     settings: JarvisSettings,
+    registry: ModelRegistry | None = None,
 ) -> None:
     """Attach a background task to Starlette lifespan that executes phone-box user messages."""
-    vlm = (
-        OpenAICompatibleVLMProvider(
-            api_key=settings.vlm_api_key,
-            model=settings.vlm_model,
-            base_url=settings.vlm_base_url,
-            timeout=settings.vlm_timeout_seconds,
+    resolved_registry = registry or ModelRegistry.from_settings(settings)
+    if not hub.available_models:
+        hub.configure_models(
+            resolved_registry.list_public_info(),
+            resolved_registry.resolve_initial_model_id(),
+            on_model_changed=resolved_registry.save_persisted_model_id,
         )
-        if settings.brain_backend == "openai" and settings.vlm_api_key
-        else None
-    )
-    agy_runner = (
-        AgyCliRunner(
-            command=settings.agy_command,
-            timeout_seconds=settings.agy_timeout_seconds,
-            hub=hub,
-        )
-        if settings.brain_backend == "agy"
-        else None
-    )
-    fast_path = FastPathRouter()
 
     async def _worker_loop() -> None:
-        client = InProcessControlClient(service)
-        orchestrator = AgentOrchestrator(
-            client=client,
-            vlm=vlm,
-            hub=hub,
-            max_steps=settings.max_steps,
-            stuck_threshold=settings.stuck_threshold,
-            min_dhash_diff=settings.min_dhash_diff,
-            post_action_wait_ms=settings.post_action_wait_ms,
-            enable_fast_path=settings.enable_fast_path,
-        )
         while True:
             msg = await hub.wait_for_user_message(timeout_seconds=60.0)
             if msg is None:
                 continue
             try:
-                if agy_runner is not None:
-                    # Keep sub-second Fast-Path even when using Antigravity CLI backend
-                    if settings.enable_fast_path and fast_path.match(msg.text) is not None:
-                        await orchestrator.run(msg.text)
-                    else:
-                        await agy_runner.run(msg.text)
-                else:
-                    await orchestrator.run(msg.text)
+                await dispatch_hub_message(
+                    msg.text,
+                    hub=hub,
+                    service=service,
+                    settings=settings,
+                    registry=resolved_registry,
+                )
             except Exception as exc:
                 await hub.post_assistant_reply(f"执行出错：{exc}", kind="alert")
 

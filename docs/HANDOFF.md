@@ -2,7 +2,7 @@
 
 > **Last updated**: 2026-12-25  
 > **Repository**: https://github.com/lxm0130/JARVIS (`main` branch)  
-> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**40/40 passed**, 0 warnings) | `android-overlay` (`assembleDebug` BUILD SUCCESSFUL)
+> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**57/57 passed**, 0 warnings) | `android-overlay` (`testDebugUnitTest`, `assembleDebug`, `assembleRelease` R8 1.94 MB)
 
 ---
 
@@ -51,24 +51,30 @@
 
 ---
 
-## 3. Prioritized Next Tasks for the Next Agent
+## 3. Completed Next-Phase Tasks & Remaining Live Hardware Validation
 
-### Priority 1: L2 Low-Latency Continuous Frame Stream (`scrcpy` / ~30 ms Capture)
-- **Goal**: Reduce screenshot capture latency from ~244 ms (`root_screencap_pipe`) to **~30 ms** without degrading stealth or reliability.
-- **Design Pointers**:
-  - Keep `DeviceDriver` & `FrameStreamBuffer` (`src/jarvis/executor/frame_stream.py`) contracts intact.
-  - Add a pluggable `ScrcpyFrameStream` (or lightweight H.264/raw-frame daemon stream) feeding `FrameStreamBuffer` with automatic fallback to `root_screencap_pipe` if the stream disconnects.
-  - Ensure `wait_for_screen_settle()` benefits from high-FPS frame updates and returns immediately once animations settle.
-  - Add offline unit tests mocking frame stream ingestion, reconnect, and fallback behavior.
+### Completed: Priority 1 — L2 Low-Latency Continuous Frame Stream
+- Upgraded `FrameStreamBuffer` (`src/jarvis/executor/frame_stream.py`) with pluggable `FrameStreamProvider` ingestion, event-driven high-FPS `wait_for_settle()`, stale-stream detection, and automatic fallback to L1 `root_screencap_pipe`.
+- Added `ScrcpyFrameStream` + `MJPEGFrameExtractor` (`src/jarvis/executor/scrcpy_stream.py`) supporting video-only `screenrecord` and `scrcpy-server` H.264 -> `ffmpeg` MJPEG streaming with exponential-backoff reconnection, whitelisted `RootAction.SCREENRECORD_H264`, and lifecycle hooks (`DeviceDriver.start()` / `stop()`).
+- Verified with 6 offline unit tests in `tests/test_frame_stream.py`.
 
-### Priority 2: Polish `android-overlay/` APK
-- **UX Fixes**:
-  1. In `MainActivity.kt`, auto-split pasted full URLs (`?token=...`) in the **Token field** as well as the URL field (currently only the URL field auto-splits), and strip accidental `token=` prefixes.
-  2. Add a **"测试连接 (Test Connection)"** button calling `GET /api/snapshot` with Bearer token to display immediate human-readable feedback (`连接成功` / `令牌错误 401` / `网络不通`).
-  3. Enable R8 shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) on `release` build with clean ProGuard rules for OkHttp to shrink APK size from ~24 MB debug down to ~3–5 MB.
-  4. Optional: add audio recording upload endpoint (`/api/voice`) + Whisper/Gemini transcription fallback for devices without Google `SpeechRecognizer`.
+### Completed: Priority 2 — `android-overlay/` APK Polish & `/api/voice` Fallback
+- Added pure JVM `UrlTokenParser` (`OverlayPrefs.kt`) + unit tests (`UrlTokenParserTest.kt`): auto-splits pasted full URLs (`?token=...`) in **both** URL and Token fields and strips accidental `token=` / `Bearer ` / `JARVIS_MCP_AUTH_TOKEN=` prefixes.
+- Added **"测试连接 (GET /api/snapshot)"** button in `MainActivity.kt` / `JarvisHubClient.kt` with clear human-readable diagnostics (`连接成功` / `令牌错误 (401)` / `网络不通`).
+- Enabled R8 code & resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`) on `release` build with `android-overlay/app/proguard-rules.pro`.
+- Added authenticated `POST /api/voice` audio transcription fallback (`src/jarvis/hub/voice.py`, `src/jarvis/hub/web.py`) and zero-new-permission `MediaRecorder` fallback in `OverlayService.kt` for devices without Google `SpeechRecognizer`.
 
-### Priority 3: On-Device Lightweight Daemon (`OnDeviceDaemonDriver` Server Side)
-- **Goal**: Eliminate dependency on wireless ADB port `5555` for long-term stealth and stability.
-- **Design Pointers**:
-  - Implement the lightweight on-device server matching the exact REST schema in `src/jarvis/executor/daemon_driver.py` (`/v1/screen`, `/v1/screen/settle`, `/v1/foreground`, `/v1/tap`, `/v1/swipe`, `/v1/input_text`, `/v1/keyevent`, `/v1/start_activity`, `/v1/device_info`), bound strictly to the phone's Tailscale IP with Bearer Token auth and the same `RootExecutor` command whitelist.
+### Completed: Priority 3 — On-Device Lightweight Daemon (`OnDeviceDaemonDriver` Server Side)
+- Added `LocalRootExecutor` (`src/jarvis/executor/root_executor.py`) executing the exact same whitelisted `RootAction` commands directly on-device (`su -c` or `/system/bin/sh -c`) without ADB.
+- Implemented `build_daemon_app` / `run_daemon_server` (`src/jarvis/executor/daemon_server.py`) matching all `/v1/*` endpoints in `OnDeviceDaemonDriver`, enforcing `validate_network_binding` + `BearerAuthMiddleware`, plus `jarvis daemon` CLI and `deploy/start_on_device_daemon.sh`.
+- Verified end-to-end client/server round-trip and execution-side `SafetyGuard` enforcement in `tests/test_daemon_server.py`.
+
+### Completed: Dynamic Multi-Provider Model Selection (Gemini Direct / OpenRouter / Codex CLI / Antigravity)
+- Added `config/models.yaml` + `ModelRegistry` (`src/jarvis/brain/model_registry.py`) resolving API keys strictly server-side (never exposed to clients) with persistent model selection (`.jarvis_model_state.json`).
+- Added `GeminiDirectVLMProvider` (direct Gemini Interactions API v1 using `gemini-helium` / `gemini-4-neon` / `gemini-4-carbon` / `gemini-3.5-flash-lite`) and `CodexCliRunner` (`codex exec --sandbox read-only` + Abort handling), plus friendly error hints in `AgyCliRunner`.
+- Wired `GET /api/models`, `POST /api/model`, WebSocket `select_model` / `model_changed` sync, dynamic routing in `hub_worker.py`, `jarvis models` / `jarvis run --model` CLI, PWA dropdown selector, and inline collapsible model picker in `OverlayService.kt`.
+- Verified with 6 offline unit tests in `tests/test_model_selection.py`.
+
+### Live Hardware Verification (Sony XQ-FS72, Android 16 / API 36, SELinux Enforcing)
+- Benchmarked L1 `root_screencap_pipe` (~400 ms steady-state) vs L2 `screenrecord_h264` live stream (first frame 215 ms, 10–15 ms frame interval, `< 1 ms` in-stream capture, 57.6 ms `HOME` + `wait_for_screen_settle`), and fixed FFmpeg 7.x limited-range `yuv420p` (`-strict unofficial`, `-fps_mode passthrough`) and 16-px AVC macroblock alignment.
+- Verified `android-overlay` live upgrade (`测试连接` returning `✅ 连接成功` over Tailscale), WebSocket `capture_visibility` stealth hide/show, `SafetyGuard` live interception, and `OnDeviceDaemonDriver ↔ build_daemon_app` full HTTP round-trip.

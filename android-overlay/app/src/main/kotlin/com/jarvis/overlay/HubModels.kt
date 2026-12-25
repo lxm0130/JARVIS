@@ -20,6 +20,16 @@ data class ApprovalItem(
     val status: String,
 )
 
+data class ModelProfileInfo(
+    val id: String,
+    val label: String,
+    val provider: String,
+    val backend: String,
+    val model: String,
+    val available: Boolean,
+    val unavailableReason: String,
+)
+
 sealed class HubEvent {
     data object Connected : HubEvent()
     data class Disconnected(val reason: String) : HubEvent()
@@ -27,6 +37,8 @@ sealed class HubEvent {
         val runningGoal: String?,
         val messages: List<ChatMessage>,
         val pendingApprovals: List<ApprovalItem>,
+        val activeModelId: String = "",
+        val availableModels: List<ModelProfileInfo> = emptyList(),
     ) : HubEvent()
 
     data class MessageReceived(val message: ChatMessage) : HubEvent()
@@ -34,6 +46,7 @@ sealed class HubEvent {
     data class ApprovalResolved(val item: ApprovalItem) : HubEvent()
     data class StatusChanged(val runningGoal: String?, val abortRequested: Boolean) : HubEvent()
     data class CaptureVisibility(val hidden: Boolean) : HubEvent()
+    data class ModelChanged(val activeModelId: String) : HubEvent()
 }
 
 object HubJsonParser {
@@ -54,6 +67,16 @@ object HubJsonParser {
         status = obj.optString("status", "pending"),
     )
 
+    fun parseModelProfile(obj: JSONObject): ModelProfileInfo = ModelProfileInfo(
+        id = obj.optString("id", ""),
+        label = obj.optString("label", obj.optString("id", "")),
+        provider = obj.optString("provider", ""),
+        backend = obj.optString("backend", ""),
+        model = obj.optString("model", ""),
+        available = obj.optBoolean("available", true),
+        unavailableReason = obj.optString("unavailable_reason", ""),
+    )
+
     fun parseEvent(raw: String): HubEvent? {
         return try {
             val root = JSONObject(raw)
@@ -71,8 +94,14 @@ object HubJsonParser {
                     for (i in 0 until apprArr.length()) {
                         apprs.add(parseApproval(apprArr.getJSONObject(i)))
                     }
+                    val models = mutableListOf<ModelProfileInfo>()
+                    val modelArr: JSONArray = data.optJSONArray("available_models") ?: JSONArray()
+                    for (i in 0 until modelArr.length()) {
+                        models.add(parseModelProfile(modelArr.getJSONObject(i)))
+                    }
                     val goal = if (data.isNull("running_goal")) null else data.optString("running_goal")
-                    HubEvent.Snapshot(goal, msgs, apprs)
+                    val activeModelId = data.optString("active_model_id", "")
+                    HubEvent.Snapshot(goal, msgs, apprs, activeModelId, models)
                 }
 
                 "message" -> HubEvent.MessageReceived(parseMessage(data))
@@ -84,6 +113,7 @@ object HubJsonParser {
                 }
 
                 "capture_visibility" -> HubEvent.CaptureVisibility(data.optBoolean("hidden", false))
+                "model_changed" -> HubEvent.ModelChanged(data.optString("active_model_id", ""))
                 else -> null
             }
         } catch (_: Exception) {

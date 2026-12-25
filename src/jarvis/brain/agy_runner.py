@@ -28,24 +28,42 @@ class AgyRunResult:
     stopped_reason: str
 
 
+def _format_agy_error(raw: str, returncode: int) -> str:
+    lower = raw.lower()
+    if "authentication required" in lower or "not signed in" in lower:
+        return (
+            "Antigravity 登录态不可用：systemd 后台无法访问桌面 Keyring 或未登录。"
+            "可在悬浮框顶部切换为 OpenRouter / Gemini 直连 / Codex，或在终端检查 `agy login --status`。"
+        )
+    if "user location is not supported" in lower:
+        return (
+            "Antigravity 拒绝了当前服务器所在地区（FAILED_PRECONDITION）。"
+            "请在悬浮框顶部切换至 OpenRouter 或 Codex 模型，或部署在受支持地区。"
+        )
+    snippet = raw.strip() or f"agy exited with code {returncode}"
+    return f"Antigravity 执行失败：{snippet[:400]}"
+
+
 class AgyCliRunner:
-    """Executes user goals via headless `agy -p` using the VPS's logged-in Antigravity quota."""
+    """Executes user goals via headless `agy -p` using the host's logged-in Antigravity quota."""
 
     def __init__(
         self,
         command: str = "agy",
         *,
+        model: str | None = None,
         timeout_seconds: float = 180.0,
         hub: SessionHub | None = None,
     ) -> None:
         self.command = command
+        self.model = model
         self.timeout_seconds = timeout_seconds
         self.hub = hub
 
     def _resolve_binary(self) -> str | None:
         return shutil.which(self.command)
 
-    async def run(self, goal: str) -> AgyRunResult:
+    async def run(self, goal: str, *, model_label: str = "Antigravity") -> AgyRunResult:
         binary = self._resolve_binary()
         if binary is None:
             msg = (
@@ -60,7 +78,7 @@ class AgyCliRunner:
         prompt = _AGY_PROMPT_TEMPLATE.format(goal=goal.strip())
         if self.hub is not None:
             await self.hub.set_running_goal(goal)
-            await self.hub.post_assistant_reply(f"正在调用 Antigravity 处理：{goal}", kind="step")
+            await self.hub.post_assistant_reply(f"正在使用 [{model_label}] 处理：{goal}", kind="step")
 
         before_reply_count = (
             len([m for m in self.hub.snapshot().messages if m.role == "assistant" and m.kind == "reply"])
@@ -68,10 +86,13 @@ class AgyCliRunner:
             else 0
         )
 
+        argv = [binary]
+        if self.model and self.model != "default":
+            argv.extend(["--model", self.model])
+        argv.extend(["-p", prompt])
+
         proc = await asyncio.create_subprocess_exec(
-            binary,
-            "-p",
-            prompt,
+            *argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -112,8 +133,8 @@ class AgyCliRunner:
             stderr_text = stderr_b.decode("utf-8", errors="replace").strip()
 
             if proc.returncode != 0:
-                err = stderr_text or stdout_text or f"agy exited with code {proc.returncode}"
-                msg = f"Antigravity 执行失败：{err[:400]}"
+                err = stderr_text or stdout_text
+                msg = _format_agy_error(err, proc.returncode or 1)
                 if self.hub is not None:
                     await self.hub.post_assistant_reply(msg, kind="alert")
                 return AgyRunResult(ok=False, output=msg, stopped_reason="agy_error")

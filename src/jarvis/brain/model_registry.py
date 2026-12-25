@@ -1,0 +1,334 @@
+"""Model catalog registry resolving OpenRouter, direct Gemini, Codex CLI, and Antigravity profiles.
+
+Security guarantee:
+- API keys are resolved strictly on the server from environment variables / `.env`.
+- `list_public_info()` only exposes sanitized metadata (`ModelProfileInfo`), never secrets.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+import yaml
+
+from jarvis.brain.agy_runner import AgyCliRunner
+from jarvis.brain.codex_runner import CodexCliRunner
+from jarvis.brain.vlm_provider import (
+    GeminiDirectVLMProvider,
+    OpenAICompatibleVLMProvider,
+    VLMProvider,
+)
+from jarvis.config import JarvisSettings
+from jarvis.hub.models import ModelProfileInfo
+from jarvis.hub.session_hub import SessionHub
+
+BackendKind = Literal["openai", "gemini", "codex", "agy"]
+
+
+@dataclass(frozen=True)
+class ModelProfile:
+    """Internal server-side model profile specification."""
+
+    id: str
+    label: str
+    provider: str
+    backend: BackendKind
+    model: str
+    base_url: str = ""
+    api_key_env: str = ""
+    command: str = ""
+
+
+class ModelRegistry:
+    """Loads `config/models.yaml`, checks runtime availability, persists selection, and builds runners."""
+
+    def __init__(
+        self,
+        settings: JarvisSettings,
+        profiles: list[ModelProfile],
+        *,
+        default_profile_id: str = "",
+        state_path: Path | None = None,
+    ) -> None:
+        self.settings = settings
+        self._profiles: dict[str, ModelProfile] = {p.id: p for p in profiles}
+        self._order: list[str] = [p.id for p in profiles]
+        self._default_profile_id = default_profile_id
+        self._state_path = state_path
+        self._vlm_cache: dict[str, VLMProvider] = {}
+
+    @classmethod
+    def from_settings(cls, settings: JarvisSettings, *, persist_state: bool = True) -> ModelRegistry:
+        """Load model catalog from `config/models.yaml` and merge `.env` defaults."""
+        profiles: list[ModelProfile] = []
+        default_id = ""
+        cfg_path = settings.resolve_models_path()
+
+        if cfg_path.is_file():
+            raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            default_id = str(raw.get("default_profile", "")).strip()
+            for item in raw.get("profiles", []):
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                backend = str(item.get("backend", "openai")).strip()
+                if backend not in ("openai", "gemini", "codex", "agy"):
+                    continue
+                profiles.append(
+                    ModelProfile(
+                        id=str(item["id"]).strip(),
+                        label=str(item.get("label") or item["id"]).strip(),
+                        provider=str(item.get("provider") or backend).strip(),
+                        backend=backend,  # type: ignore[arg-type]
+                        model=str(item.get("model") or "default").strip(),
+                        base_url=str(item.get("base_url") or "").strip(),
+                        api_key_env=str(item.get("api_key_env") or "").strip(),
+                        command=str(item.get("command") or "").strip(),
+                    )
+                )
+
+        # Ensure custom `.env` VLM model is always selectable even if not listed in models.yaml
+        existing_openai_models = {
+            (p.base_url.rstrip("/"), p.model) for p in profiles if p.backend == "openai"
+        }
+        env_pair = (settings.vlm_base_url.rstrip("/"), settings.vlm_model)
+        if settings.vlm_api_key and env_pair not in existing_openai_models:
+            profiles.insert(
+                0,
+                ModelProfile(
+                    id="env-vlm-custom",
+                    label=f"{settings.vlm_model} (.env)",
+                    provider="custom",
+                    backend="openai",
+                    model=settings.vlm_model,
+                    base_url=settings.vlm_base_url,
+                    api_key_env="JARVIS_VLM_API_KEY",
+                ),
+            )
+
+        if not profiles:
+            profiles = [
+                ModelProfile(
+                    id="gemini-helium",
+                    label="Gemini Helium (直连)",
+                    provider="gemini",
+                    backend="gemini",
+                    model="gemini-helium",
+                    base_url=settings.gemini_base_url,
+                    api_key_env="GEMINI_API_KEY",
+                ),
+                ModelProfile(
+                    id="openrouter-gpt4o-mini",
+                    label="GPT-4o mini (OpenRouter)",
+                    provider="openrouter",
+                    backend="openai",
+                    model=settings.vlm_model,
+                    base_url=settings.vlm_base_url,
+                    api_key_env="OPENROUTER_API_KEY",
+                ),
+                ModelProfile(
+                    id="codex-default",
+                    label="Codex CLI (默认)",
+                    provider="codex",
+                    backend="codex",
+                    model="default",
+                ),
+                ModelProfile(
+                    id="agy-default",
+                    label="Antigravity CLI (agy)",
+                    provider="antigravity",
+                    backend="agy",
+                    model="default",
+                ),
+            ]
+
+        state_path = settings.model_state_path if persist_state else None
+        return cls(
+            settings=settings,
+            profiles=profiles,
+            default_profile_id=default_id,
+            state_path=state_path,
+        )
+
+    def _resolve_api_key(self, profile: ModelProfile) -> str:
+        if profile.api_key_env:
+            env_val = os.environ.get(profile.api_key_env, "").strip()
+            if env_val:
+                return env_val
+
+        if profile.backend == "gemini":
+            return (
+                self.settings.gemini_api_key.strip()
+                or os.environ.get("GEMINI_API_KEY", "").strip()
+                or os.environ.get("GOOGLE_API_KEY", "").strip()
+            )
+
+        if profile.provider == "openrouter":
+            return (
+                self.settings.openrouter_api_key.strip()
+                or os.environ.get("OPENROUTER_API_KEY", "").strip()
+                or self.settings.vlm_api_key.strip()
+            )
+
+        return self.settings.vlm_api_key.strip()
+
+    def _resolve_cli_command(self, profile: ModelProfile) -> str:
+        if profile.command:
+            return profile.command
+        if profile.backend == "codex":
+            return self.settings.codex_command
+        if profile.backend == "agy":
+            return self.settings.agy_command
+        return ""
+
+    def check_availability(self, profile: ModelProfile) -> tuple[bool, str]:
+        if profile.backend in ("openai", "gemini"):
+            key = self._resolve_api_key(profile)
+            if not key or key == "your-api-key-here":
+                hint = profile.api_key_env or (
+                    "GEMINI_API_KEY" if profile.backend == "gemini" else "JARVIS_VLM_API_KEY"
+                )
+                return False, f"未配置 {hint}"
+            return True, ""
+
+        cmd = self._resolve_cli_command(profile)
+        if not cmd or shutil.which(cmd) is None:
+            return False, f"未安装 `{cmd or profile.backend}` CLI"
+        return True, ""
+
+    def get_profile(self, profile_id: str) -> ModelProfile | None:
+        return self._profiles.get(profile_id)
+
+    def list_public_info(self) -> list[ModelProfileInfo]:
+        items: list[ModelProfileInfo] = []
+        for pid in self._order:
+            p = self._profiles[pid]
+            avail, reason = self.check_availability(p)
+            items.append(
+                ModelProfileInfo(
+                    id=p.id,
+                    label=p.label,
+                    provider=p.provider,
+                    backend=p.backend,
+                    model=p.model,
+                    available=avail,
+                    unavailable_reason=reason,
+                )
+            )
+        return items
+
+    def load_persisted_model_id(self) -> str:
+        if self._state_path is None or not self._state_path.is_file():
+            return ""
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            return str(data.get("active_model_id", "")).strip()
+        except Exception:
+            return ""
+
+    def save_persisted_model_id(self, model_id: str) -> None:
+        if self._state_path is None:
+            return
+        try:
+            self._state_path.write_text(
+                json.dumps({"active_model_id": model_id}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def resolve_initial_model_id(self) -> str:
+        """Pick initial active model: persisted choice -> explicit env -> matching available backend -> default."""
+        infos = {m.id: m for m in self.list_public_info()}
+
+        persisted = self.load_persisted_model_id()
+        if persisted and persisted in infos and infos[persisted].available:
+            return persisted
+
+        if self.settings.active_model_id and self.settings.active_model_id in infos:
+            return self.settings.active_model_id
+
+        # Prefer an available profile matching configured `JARVIS_BRAIN_BACKEND`
+        for pid in self._order:
+            info = infos[pid]
+            if info.backend == self.settings.brain_backend and info.available:
+                return pid
+
+        # Otherwise fall back to default_profile if available, or first available profile
+        if self._default_profile_id in infos and infos[self._default_profile_id].available:
+            return self._default_profile_id
+
+        for pid in self._order:
+            if infos[pid].available:
+                return pid
+
+        if self._default_profile_id in infos:
+            return self._default_profile_id
+        return self._order[0] if self._order else ""
+
+    def get_vlm_provider(self, profile_id: str) -> VLMProvider:
+        """Build or return cached VLMProvider for `openai` (OpenRouter/custom) or `gemini` direct."""
+        profile = self._profiles.get(profile_id)
+        if profile is None:
+            raise ValueError(f"Unknown model profile: {profile_id!r}")
+        if profile.backend not in ("openai", "gemini"):
+            raise ValueError(f"Profile '{profile_id}' uses CLI backend '{profile.backend}', not VLMProvider")
+
+        cached = self._vlm_cache.get(profile_id)
+        if cached is not None:
+            return cached
+
+        api_key = self._resolve_api_key(profile)
+        if not api_key or api_key == "your-api-key-here":
+            hint = profile.api_key_env or "JARVIS_VLM_API_KEY"
+            raise ValueError(f"模型 [{profile.label}] 尚未配置密钥（请设置 {hint}）")
+
+        provider: VLMProvider
+        if profile.backend == "gemini":
+            provider = GeminiDirectVLMProvider(
+                api_key=api_key,
+                model=profile.model,
+                base_url=profile.base_url or self.settings.gemini_base_url,
+                timeout=self.settings.vlm_timeout_seconds,
+            )
+        else:
+            provider = OpenAICompatibleVLMProvider(
+                api_key=api_key,
+                model=profile.model,
+                base_url=profile.base_url or self.settings.vlm_base_url,
+                timeout=self.settings.vlm_timeout_seconds,
+            )
+
+        self._vlm_cache[profile_id] = provider
+        return provider
+
+    def create_cli_runner(
+        self,
+        profile_id: str,
+        *,
+        hub: SessionHub | None = None,
+    ) -> AgyCliRunner | CodexCliRunner:
+        """Build a headless CLI runner (`codex` or `agy`) for the given profile."""
+        profile = self._profiles.get(profile_id)
+        if profile is None:
+            raise ValueError(f"Unknown model profile: {profile_id!r}")
+        cmd = self._resolve_cli_command(profile)
+        if profile.backend == "codex":
+            return CodexCliRunner(
+                command=cmd or self.settings.codex_command,
+                model=profile.model,
+                timeout_seconds=self.settings.codex_timeout_seconds,
+                hub=hub,
+            )
+        if profile.backend == "agy":
+            return AgyCliRunner(
+                command=cmd or self.settings.agy_command,
+                model=profile.model,
+                timeout_seconds=self.settings.agy_timeout_seconds,
+                hub=hub,
+            )
+        raise ValueError(f"Profile '{profile_id}' is not a CLI backend (backend={profile.backend})")

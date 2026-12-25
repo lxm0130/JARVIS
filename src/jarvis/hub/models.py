@@ -27,9 +27,23 @@ class ApprovalItem(BaseModel):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
+class ModelProfileInfo(BaseModel):
+    """Sanitized model profile metadata exposed to PWA and Android overlay (never contains API keys)."""
+
+    id: str
+    label: str
+    provider: str
+    backend: Literal["openai", "gemini", "codex", "agy"]
+    model: str
+    available: bool = True
+    unavailable_reason: str = ""
+
+
 class HubSnapshot(BaseModel):
     running_goal: str | None = None
     abort_requested: bool = False
     connected_clients: int = 0
+    active_model_id: str = ""
+    available_models: list[ModelProfileInfo] = Field(default_factory=list)
     messages: list[ChatMessage] = Field(default_factory=list)
     pending_approvals: list[ApprovalItem] = Field(default_factory=list)

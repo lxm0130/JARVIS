@@ -7,6 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from typing import Any, Literal
 
+import httpx
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
@@ -110,4 +111,107 @@ class OpenAICompatibleVLMProvider(VLMProvider):
             ],
         )
         content = response.choices[0].message.content or ""
+        return parse_planned_step(content)
+
+
+def _extract_gemini_interaction_text(payload: dict[str, Any]) -> str:
+    """Extract the final model text output from a Gemini Interactions REST JSON response."""
+    steps = payload.get("steps")
+    if isinstance(steps, list):
+        trailing_parts: list[str] = []
+        for step in reversed(steps):
+            if not isinstance(step, dict):
+                continue
+            step_type = step.get("type")
+            if step_type != "model_output":
+                if trailing_parts:
+                    break
+                continue
+            contents = step.get("content") or []
+            step_texts = [
+                str(item.get("text", ""))
+                for item in contents
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text")
+            ]
+            if step_texts:
+                trailing_parts.insert(0, "".join(step_texts))
+        if trailing_parts:
+            return "".join(trailing_parts).strip()
+
+    # Fallback for convenience or proxy payloads exposing `output_text`
+    if isinstance(payload.get("output_text"), str):
+        return payload["output_text"].strip()
+    return ""
+
+
+class GeminiDirectVLMProvider(VLMProvider):
+    """Direct Google Gemini Interactions API multimodal vision planner (no OpenAI proxy required)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-helium",
+        base_url: str = "https://generativelanguage.googleapis.com/v1",
+        timeout: float = 60.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY is required for GeminiDirectVLMProvider")
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._transport = transport
+
+    async def plan_next_step(
+        self,
+        goal: str,
+        screen: ScreenCapture,
+        foreground: ForegroundInfo,
+        history: list[dict[str, Any]],
+        feedback: str = "",
+    ) -> PlannedStep:
+        recent_history = history[-6:]
+        user_text = (
+            f"Goal: {goal}\n"
+            f"Foreground: package={foreground.package}, activity={foreground.activity}\n"
+            f"Screen: physical={screen.physical_width}x{screen.physical_height}, "
+            f"scaled={screen.scaled_width}x{screen.scaled_height}, rotation={screen.rotation}\n"
+            f"Recent history: {json.dumps(recent_history, ensure_ascii=False)}\n"
+        )
+        if feedback:
+            user_text += f"Feedback from last step: {feedback}\n"
+        user_text += "Output the next single atomic action as strict JSON."
+
+        body: dict[str, Any] = {
+            "model": self.model,
+            "system_instruction": SYSTEM_PROMPT,
+            "store": False,
+            "input": [
+                {"type": "text", "text": user_text},
+                {
+                    "type": "image",
+                    "data": screen.image_base64,
+                    "mime_type": screen.mime_type,
+                },
+            ],
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+            },
+        }
+
+        async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
+            resp = await client.post(
+                f"{self.base_url}/interactions",
+                headers={
+                    "x-goog-api-key": self.api_key,
+                    "Content-Type": "application/json",
+                },
+                json=body,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+
+        content = _extract_gemini_interaction_text(payload)
         return parse_planned_step(content)

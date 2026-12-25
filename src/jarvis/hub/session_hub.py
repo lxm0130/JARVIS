@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import secrets
 from collections import deque
+from collections.abc import Callable
 from typing import Any, Literal
 
 from starlette.websockets import WebSocket
 
-from jarvis.hub.models import ApprovalItem, ChatMessage, HubSnapshot
+from jarvis.hub.models import ApprovalItem, ChatMessage, HubSnapshot, ModelProfileInfo
 
 
 class SessionHub:
@@ -31,6 +32,9 @@ class SessionHub:
         self._clients: dict[WebSocket, asyncio.AbstractEventLoop] = {}
         self._running_goal: str | None = None
         self._abort_requested: bool = False
+        self._available_models: list[ModelProfileInfo] = []
+        self._active_model_id: str = ""
+        self._on_model_changed: Callable[[str], None] | None = None
 
     @property
     def abort_requested(self) -> bool:
@@ -40,12 +44,72 @@ class SessionHub:
     def running_goal(self) -> str | None:
         return self._running_goal
 
+    @property
+    def active_model_id(self) -> str:
+        return self._active_model_id
+
+    @property
+    def available_models(self) -> list[ModelProfileInfo]:
+        return list(self._available_models)
+
+    def configure_models(
+        self,
+        models: list[ModelProfileInfo],
+        active_model_id: str = "",
+        *,
+        on_model_changed: Callable[[str], None] | None = None,
+    ) -> None:
+        """Configure selectable model profiles exposed to PWA & Android overlay."""
+        self._available_models = list(models)
+        self._on_model_changed = on_model_changed
+        valid_ids = {m.id for m in self._available_models}
+        if active_model_id and active_model_id in valid_ids:
+            self._active_model_id = active_model_id
+        elif self._active_model_id not in valid_ids:
+            self._active_model_id = self._available_models[0].id if self._available_models else ""
+
+    async def set_active_model(self, model_id: str) -> ModelProfileInfo:
+        """Switch the active brain model profile and broadcast the change to all connected clients."""
+        clean_id = model_id.strip()
+        target = next((m for m in self._available_models if m.id == clean_id), None)
+        if target is None:
+            raise ValueError(f"未知模型配置：{clean_id}")
+        if not target.available:
+            reason = f"（{target.unavailable_reason}）" if target.unavailable_reason else ""
+            raise ValueError(f"模型 [{target.label}] 当前不可用{reason}")
+
+        self._active_model_id = target.id
+        if self._on_model_changed is not None:
+            self._on_model_changed(target.id)
+
+        suffix = "（下一条指令生效）" if self._running_goal else ""
+        msg = self._append_message(
+            role="system",
+            text=f"已切换模型为：{target.label}{suffix}",
+            source="system",
+            kind="step",
+            metadata={"active_model_id": target.id},
+        )
+        await self.broadcast(
+            {
+                "type": "model_changed",
+                "data": {
+                    "active_model_id": target.id,
+                    "model": target.model_dump(),
+                },
+            }
+        )
+        await self.broadcast({"type": "message", "data": msg.model_dump()})
+        return target
+
     def snapshot(self) -> HubSnapshot:
         pending = [item for item in self._approvals.values() if item.status == "pending"]
         return HubSnapshot(
             running_goal=self._running_goal,
             abort_requested=self._abort_requested,
             connected_clients=len(self._clients),
+            active_model_id=self._active_model_id,
+            available_models=list(self._available_models),
             messages=list(self._messages),
             pending_approvals=pending,
         )

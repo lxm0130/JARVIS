@@ -3,22 +3,134 @@ package com.jarvis.overlay
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+
+data class ConnectionTestResult(
+    val ok: Boolean,
+    val statusCode: Int?,
+    val message: String,
+)
 
 class JarvisHubClient(
     private val baseUrl: String,
     private val token: String,
     private val onEvent: (HubEvent) -> Unit,
 ) {
+    companion object {
+        private val testHttpClient = OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .build()
+
+        suspend fun testConnection(baseUrl: String, token: String): ConnectionTestResult =
+            withContext(Dispatchers.IO) {
+                val cleanBase = baseUrl.trim().trimEnd('/')
+                if (cleanBase.isEmpty() || (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://"))) {
+                    return@withContext ConnectionTestResult(
+                        ok = false,
+                        statusCode = null,
+                        message = "请先填写有效的 Hub 地址（以 http:// 或 https:// 开头）",
+                    )
+                }
+
+                val reqBuilder = try {
+                    Request.Builder().url("$cleanBase/api/snapshot").get()
+                } catch (e: IllegalArgumentException) {
+                    return@withContext ConnectionTestResult(
+                        ok = false,
+                        statusCode = null,
+                        message = "地址格式无效：${e.message ?: "请检查 URL"}",
+                    )
+                }
+
+                val cleanToken = token.trim()
+                if (cleanToken.isNotEmpty()) {
+                    reqBuilder.header("Authorization", "Bearer $cleanToken")
+                }
+
+                try {
+                    testHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        val bodyText = resp.body?.string().orEmpty()
+                        when (resp.code) {
+                            200 -> {
+                                val summary = runCatching {
+                                    val json = JSONObject(bodyText)
+                                    val clients = json.optInt("connected_clients", 0)
+                                    val goal = if (json.isNull("running_goal")) null else json.optString("running_goal")
+                                    if (!goal.isNullOrBlank()) {
+                                        "连接成功（在线 $clients，执行中：$goal）"
+                                    } else {
+                                        "连接成功（在线客户端 $clients，服务就绪）"
+                                    }
+                                }.getOrDefault("连接成功（HTTP 200）")
+                                ConnectionTestResult(ok = true, statusCode = 200, message = summary)
+                            }
+
+                            401, 403 -> ConnectionTestResult(
+                                ok = false,
+                                statusCode = resp.code,
+                                message = "令牌错误 (${resp.code})：请核对 .env 中的 JARVIS_MCP_AUTH_TOKEN",
+                            )
+
+                            404 -> ConnectionTestResult(
+                                ok = false,
+                                statusCode = 404,
+                                message = "接口不存在 (404)：请确认地址指向 JARVIS Hub 根路径",
+                            )
+
+                            else -> ConnectionTestResult(
+                                ok = false,
+                                statusCode = resp.code,
+                                message = "服务器返回异常 (HTTP ${resp.code})",
+                            )
+                        }
+                    }
+                } catch (_: UnknownHostException) {
+                    ConnectionTestResult(
+                        ok = false,
+                        statusCode = null,
+                        message = "网络不通：无法解析主机名，请确认 Tailscale / 网络已开启",
+                    )
+                } catch (_: SocketTimeoutException) {
+                    ConnectionTestResult(
+                        ok = false,
+                        statusCode = null,
+                        message = "网络不通：连接超时，请检查 VPS 防火墙与 Tailscale 状态",
+                    )
+                } catch (_: ConnectException) {
+                    ConnectionTestResult(
+                        ok = false,
+                        statusCode = null,
+                        message = "网络不通：目标端口拒绝连接，请确认 jarvis 服务已启动",
+                    )
+                } catch (e: IOException) {
+                    ConnectionTestResult(
+                        ok = false,
+                        statusCode = null,
+                        message = "网络不通：${e.message ?: "连接失败"}",
+                    )
+                }
+            }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val httpClient = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -138,6 +250,70 @@ class JarvisHubClient(
         if (!sent) {
             postRest("/api/abort", JSONObject())
         }
+    }
+
+    fun selectModel(modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        val payload = JSONObject()
+            .put("type", "select_model")
+            .put("model_id", clean)
+            .toString()
+        val sent = webSocket?.send(payload) ?: false
+        if (!sent) {
+            postRest("/api/model", JSONObject().put("model_id", clean))
+        }
+    }
+
+    fun uploadVoiceAudio(audioFile: File, onResult: (ok: Boolean, message: String) -> Unit) {
+        val clean = baseUrl.trim().trimEnd('/')
+        if (clean.isEmpty()) {
+            audioFile.delete()
+            mainHandler.post { onResult(false, "未配置 Hub 地址") }
+            return
+        }
+
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                audioFile.name,
+                audioFile.asRequestBody("audio/mp4".toMediaType()),
+            )
+            .build()
+
+        val reqBuilder = Request.Builder().url("$clean/api/voice").post(multipart)
+        if (token.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+
+        httpClient.newCall(reqBuilder.build()).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                audioFile.delete()
+                mainHandler.post { onResult(false, "语音上传失败：${e.message ?: "网络异常"}") }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: Response) {
+                response.use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    audioFile.delete()
+                    val (ok, msg) = when (resp.code) {
+                        200 -> {
+                            val text = runCatching { JSONObject(raw).optString("text", "") }.getOrDefault("")
+                            true to (if (text.isNotBlank()) "已转写：$text" else "语音已发送")
+                        }
+
+                        501 -> false to "服务端未配置语音转写（请用输入法语音键，或在 .env 配置 JARVIS_STT_API_KEY）"
+                        401 -> false to "令牌错误 (401)"
+                        else -> {
+                            val err = runCatching { JSONObject(raw).optString("error", "") }.getOrDefault("")
+                            false to (if (err.isNotBlank()) "转写失败：$err" else "转写失败 (HTTP ${resp.code})")
+                        }
+                    }
+                    mainHandler.post { onResult(ok, msg) }
+                }
+            }
+        })
     }
 
     private fun postRest(path: String, json: JSONObject) {

@@ -17,13 +17,25 @@ class OnDeviceDaemonDriver(DeviceDriver):
     bound to the Tailscale interface).
     """
 
-    def __init__(self, base_url: str, token: str = "", timeout: float = 15.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: str = "",
+        timeout: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
         self.timeout = timeout
+        self._transport = transport
 
     async def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
-        async with httpx.AsyncClient(base_url=self.base_url, headers=self.headers, timeout=self.timeout) as client:
+        async with httpx.AsyncClient(
+            base_url=self.base_url,
+            headers=self.headers,
+            timeout=self.timeout,
+            transport=self._transport,
+        ) as client:
             resp = await client.request(method, path, json=payload)
             resp.raise_for_status()
             return resp.json()

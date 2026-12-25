@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
@@ -16,8 +17,10 @@ from starlette.types import ASGIApp
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from jarvis.hub.session_hub import SessionHub
+from jarvis.hub.voice import VoiceTranscriber
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+_MAX_VOICE_BYTES = 10 * 1024 * 1024  # 10 MB safety cap
 
 
 def _token_valid(provided: str, expected: str) -> bool:
@@ -38,6 +41,7 @@ def build_hub_app(
     *,
     auth_token: str = "",
     mcp_app: ASGIApp | None = None,
+    voice_transcriber: VoiceTranscriber | None = None,
 ) -> Starlette:
     """Build a unified ASGI app hosting the Mobile PWA (/), WebSocket (/ws), REST (/api/*),
     and optionally the MCP Streamable HTTP endpoint (/mcp).
@@ -85,6 +89,90 @@ def build_hub_app(
         await hub.request_abort()
         return JSONResponse({"ok": True, "abort_requested": True})
 
+    async def get_models(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(
+            {
+                "active_model_id": hub.active_model_id,
+                "models": [m.model_dump() for m in hub.available_models],
+            }
+        )
+
+    async def post_select_model(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        body = await request.json()
+        model_id = str(body.get("model_id", "")).strip()
+        if not model_id:
+            return JSONResponse({"error": "model_id is required"}, status_code=400)
+        try:
+            selected = await hub.set_active_model(model_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(
+            {
+                "ok": True,
+                "active_model_id": selected.id,
+                "model": selected.model_dump(),
+            }
+        )
+
+    async def post_voice(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if voice_transcriber is None:
+            return JSONResponse(
+                {
+                    "error": (
+                        "Voice transcription backend not configured "
+                        "(set JARVIS_STT_API_KEY and JARVIS_STT_BASE_URL in .env)"
+                    )
+                },
+                status_code=501,
+            )
+
+        content_type = request.headers.get("content-type", "")
+        filename = "voice.m4a"
+        mime_type = "audio/mp4"
+        if "multipart/form-data" in content_type.lower():
+            form = await request.form()
+            upload = form.get("file")
+            if not isinstance(upload, UploadFile):
+                return JSONResponse({"error": "multipart form field 'file' is required"}, status_code=400)
+            audio_bytes = await upload.read(_MAX_VOICE_BYTES + 1)
+            filename = upload.filename or filename
+            mime_type = upload.content_type or mime_type
+        else:
+            audio_bytes = await request.body()
+            if content_type.lower().startswith("audio/"):
+                mime_type = content_type.split(";", 1)[0].strip()
+
+        if not audio_bytes:
+            return JSONResponse({"error": "empty audio payload"}, status_code=400)
+        if len(audio_bytes) > _MAX_VOICE_BYTES:
+            return JSONResponse({"error": "audio payload exceeds 10 MB limit"}, status_code=413)
+
+        try:
+            transcript = (
+                await voice_transcriber.transcribe(
+                    audio_bytes,
+                    filename=filename,
+                    content_type=mime_type,
+                )
+            ).strip()
+        except Exception as exc:
+            return JSONResponse({"error": f"transcription failed: {exc}"}, status_code=502)
+
+        if not transcript:
+            return JSONResponse({"error": "no speech detected in audio"}, status_code=422)
+
+        auto_submit = request.query_params.get("auto_submit", "true").lower() != "false"
+        if auto_submit:
+            msg = await hub.post_user_message(transcript, source="voice")
+            return JSONResponse({"ok": True, "text": transcript, "message": msg.model_dump()})
+        return JSONResponse({"ok": True, "text": transcript})
+
     async def ws_endpoint(websocket: WebSocket) -> None:
         token = websocket.query_params.get("token", "").strip()
         if not token:
@@ -108,6 +196,11 @@ def build_hub_app(
                     await hub.resolve_approval(str(data.get("approval_id", "")), bool(data.get("approved")))
                 elif msg_type == "abort":
                     await hub.request_abort()
+                elif msg_type == "select_model" and data.get("model_id"):
+                    try:
+                        await hub.set_active_model(str(data["model_id"]))
+                    except ValueError as exc:
+                        await hub.post_assistant_reply(f"切换模型失败：{exc}", kind="alert")
         except WebSocketDisconnect:
             pass
         finally:
@@ -118,7 +211,10 @@ def build_hub_app(
         Route("/manifest.json", manifest, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
         Route("/api/snapshot", get_snapshot, methods=["GET"]),
+        Route("/api/models", get_models, methods=["GET"]),
+        Route("/api/model", post_select_model, methods=["POST"]),
         Route("/api/messages", post_message, methods=["POST"]),
+        Route("/api/voice", post_voice, methods=["POST"]),
         Route("/api/approvals/{approval_id}", resolve_approval, methods=["POST"]),
         Route("/api/abort", post_abort, methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),

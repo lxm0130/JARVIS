@@ -11,7 +11,7 @@ from PIL import Image
 
 from jarvis.executor.base import DeviceDriver
 from jarvis.executor.coords import CoordinateMapper
-from jarvis.executor.frame_stream import FrameStreamBuffer
+from jarvis.executor.frame_stream import FrameStreamBuffer, FrameStreamProvider
 from jarvis.executor.root_executor import RootAction, RootExecutor
 from jarvis.models.actions import ActionResult, AllowedKeyCode, CoordSpace
 from jarvis.models.screen import DeviceInfo, ForegroundInfo, ScreenCapture
@@ -38,14 +38,17 @@ class AdbRootDriver(DeviceDriver):
         screen_quality: int = 80,
         prefer_silent_capture: bool = True,
         min_dhash_diff: int = 3,
+        stream_provider: FrameStreamProvider | None = None,
     ) -> None:
         self.executor = executor
         self.screen_max_dim = screen_max_dim
         self.screen_quality = screen_quality
         self.prefer_silent_capture = prefer_silent_capture
         self._last_mapper: CoordinateMapper | None = None
+        self._cached_display: tuple[int, int, int] | None = None
         self.frame_buffer = FrameStreamBuffer(
             self._capture_frame_uncached,
+            stream_provider=stream_provider,
             min_dhash_diff=min_dhash_diff,
         )
 
@@ -84,30 +87,39 @@ class AdbRootDriver(DeviceDriver):
             )
         return res.stdout, "adb_screencap_pipe"
 
-    async def _capture_frame_uncached(self) -> ScreenCapture:
-        png_bytes, backend = await self._run_sync(self._capture_raw_png_sync)
-        _, _, rotation = await self._run_sync(self._probe_display_sync)
-
-        image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
-        phys_w, phys_h = image.size
+    def _build_screen_capture(
+        self,
+        image: Image.Image,
+        *,
+        backend: str,
+        rotation: int,
+        physical_size: tuple[int, int] | None = None,
+        prebuilt_jpeg: bytes | None = None,
+    ) -> ScreenCapture:
+        img_w, img_h = image.size
+        phys_w, phys_h = physical_size if physical_size is not None else (img_w, img_h)
 
         # Scale proportionally to fit within screen_max_dim for fast VLM ingestion
-        max_side = max(phys_w, phys_h)
+        max_side = max(img_w, img_h)
         if max_side > self.screen_max_dim:
             ratio = self.screen_max_dim / float(max_side)
-            scaled_w = max(1, round(phys_w * ratio))
-            scaled_h = max(1, round(phys_h * ratio))
+            scaled_w = max(1, round(img_w * ratio))
+            scaled_h = max(1, round(img_h * ratio))
             resized = image.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+            jpeg_bytes = None
         else:
-            scaled_w, scaled_h = phys_w, phys_h
+            scaled_w, scaled_h = img_w, img_h
             resized = image
+            jpeg_bytes = prebuilt_jpeg
 
         dhash = compute_dhash(resized)
-        out = io.BytesIO()
-        resized.save(out, format="JPEG", quality=self.screen_quality, optimize=True)
-        b64 = base64.b64encode(out.getvalue()).decode("ascii")
+        if jpeg_bytes is None:
+            out = io.BytesIO()
+            resized.save(out, format="JPEG", quality=self.screen_quality, optimize=True)
+            jpeg_bytes = out.getvalue()
+        b64 = base64.b64encode(jpeg_bytes).decode("ascii")
 
-        # Note: screencap already returns pixels in active orientation, so pass rotation=0 to mapper
+        # Note: screencap/stream frames already match active display orientation, so pass rotation=0 to mapper
         mapper = CoordinateMapper(
             physical_width=phys_w,
             physical_height=phys_h,
@@ -130,6 +142,65 @@ class AdbRootDriver(DeviceDriver):
             dhash=dhash,
             capture_backend=backend,
         )
+
+    async def _probe_active_display_cached(self) -> tuple[int, int, int]:
+        if self._cached_display is None:
+            w, h, rotation = await self._run_sync(self._probe_display_sync)
+            self._cached_display = (w, h, rotation)
+        return self._cached_display
+
+    async def probe_display_size(self) -> tuple[int, int]:
+        w, h, rotation = await self._probe_active_display_cached()
+        return (h, w) if rotation in (90, 270) else (w, h)
+
+    async def decode_stream_frame(self, encoded_image: bytes, backend: str) -> ScreenCapture:
+        """Decode an L2 stream JPEG/PNG frame into a `ScreenCapture` mapped to physical display dims."""
+        image = Image.open(io.BytesIO(encoded_image)).convert("RGB")
+        if self._cached_display is not None:
+            w, h, rotation = self._cached_display
+            phys_w, phys_h = (h, w) if rotation in (90, 270) else (w, h)
+            # Match orientation if stream rotated relative to cached portrait/landscape dimensions
+            if (image.size[0] > image.size[1]) != (phys_w > phys_h):
+                phys_w, phys_h = phys_h, phys_w
+        else:
+            phys_w, phys_h = image.size
+            rotation = 0
+        is_jpeg = encoded_image.startswith(b"\xff\xd8")
+        return self._build_screen_capture(
+            image,
+            backend=backend,
+            rotation=rotation,
+            physical_size=(phys_w, phys_h),
+            prebuilt_jpeg=encoded_image if is_jpeg else None,
+        )
+
+    async def _capture_frame_uncached(self) -> ScreenCapture:
+        png_bytes, backend = await self._run_sync(self._capture_raw_png_sync)
+        image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+
+        # Reuse cached display rotation when orientation is unchanged to save ~100ms of ADB round-trips
+        if self._cached_display is not None:
+            cw, ch, rotation = self._cached_display
+            cached_active = (ch, cw) if rotation in (90, 270) else (cw, ch)
+            if (image.size[0] > image.size[1]) != (cached_active[0] > cached_active[1]):
+                w, h, rotation = await self._run_sync(self._probe_display_sync)
+                self._cached_display = (w, h, rotation)
+        else:
+            w, h, rotation = await self._run_sync(self._probe_display_sync)
+            self._cached_display = (w, h, rotation)
+
+        return self._build_screen_capture(image, backend=backend, rotation=rotation)
+
+    async def start(self) -> None:
+        if self.frame_buffer.stream_provider is not None:
+            try:
+                await self._probe_active_display_cached()
+            except Exception:
+                pass
+            await self.frame_buffer.start_stream()
+
+    async def stop(self) -> None:
+        await self.frame_buffer.stop_stream()
 
     async def _ensure_mapper(self) -> CoordinateMapper:
         if self._last_mapper is not None:

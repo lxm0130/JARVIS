@@ -66,3 +66,11 @@ class DeviceDriver(ABC):
     @abstractmethod
     async def get_device_info(self) -> DeviceInfo:
         """Read-only diagnostic probe for device health checks."""
+
+    async def start(self) -> None:
+        """Optional lifecycle hook to start background streams or connections."""
+        return None
+
+    async def stop(self) -> None:
+        """Optional lifecycle hook to cleanly release background resources."""
+        return None

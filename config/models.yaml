@@ -1,0 +1,93 @@
+# JARVIS Selectable Model Catalog (NO plaintext API keys here; keys are read from env / .env)
+# Providers supported:
+#   - openrouter (backend: openai) -> OPENROUTER_API_KEY / JARVIS_OPENROUTER_API_KEY / JARVIS_VLM_API_KEY
+#   - gemini     (backend: gemini) -> GEMINI_API_KEY / JARVIS_GEMINI_API_KEY (direct Gemini Interactions API)
+#   - codex      (backend: codex)  -> local `codex exec` CLI using ~/.codex/config.toml MCP
+#   - antigravity (backend: agy)   -> local `agy -p` CLI using ~/.gemini/config/mcp_config.json
+
+default_profile: gemini-helium
+
+profiles:
+  # --- Direct Gemini API (Interactions API v1) ---
+  - id: gemini-helium
+    label: "Gemini Helium (直连)"
+    provider: gemini
+    backend: gemini
+    base_url: "https://generativelanguage.googleapis.com/v1"
+    model: "gemini-helium"
+    api_key_env: "GEMINI_API_KEY"
+
+  - id: gemini-4-neon
+    label: "Gemini 4 Neon (直连)"
+    provider: gemini
+    backend: gemini
+    base_url: "https://generativelanguage.googleapis.com/v1"
+    model: "gemini-4-neon"
+    api_key_env: "GEMINI_API_KEY"
+
+  - id: gemini-4-carbon
+    label: "Gemini 4 Carbon (直连)"
+    provider: gemini
+    backend: gemini
+    base_url: "https://generativelanguage.googleapis.com/v1"
+    model: "gemini-4-carbon"
+    api_key_env: "GEMINI_API_KEY"
+
+  - id: gemini-3.5-flash-lite
+    label: "Gemini 3.5 Flash-Lite (直连)"
+    provider: gemini
+    backend: gemini
+    base_url: "https://generativelanguage.googleapis.com/v1"
+    model: "gemini-3.5-flash-lite"
+    api_key_env: "GEMINI_API_KEY"
+
+  # --- OpenRouter (OpenAI-compatible multimodal VLM) ---
+  - id: openrouter-gpt4o-mini
+    label: "GPT-4o mini (OpenRouter)"
+    provider: openrouter
+    backend: openai
+    base_url: "https://openrouter.ai/api/v1"
+    model: "openai/gpt-4o-mini"
+    api_key_env: "OPENROUTER_API_KEY"
+
+  - id: openrouter-gpt4o
+    label: "GPT-4o (OpenRouter)"
+    provider: openrouter
+    backend: openai
+    base_url: "https://openrouter.ai/api/v1"
+    model: "openai/gpt-4o"
+    api_key_env: "OPENROUTER_API_KEY"
+
+  - id: openrouter-claude-sonnet
+    label: "Claude Sonnet 4 (OpenRouter)"
+    provider: openrouter
+    backend: openai
+    base_url: "https://openrouter.ai/api/v1"
+    model: "anthropic/claude-sonnet-4"
+    api_key_env: "OPENROUTER_API_KEY"
+
+  # --- OpenAI Codex CLI (headless `codex exec` + MCP) ---
+  - id: codex-default
+    label: "Codex CLI (默认)"
+    provider: codex
+    backend: codex
+    model: "default"
+
+  - id: codex-gpt-5.3
+    label: "Codex (gpt-5.3-codex)"
+    provider: codex
+    backend: codex
+    model: "gpt-5.3-codex"
+
+  - id: codex-gpt-5.2
+    label: "Codex (gpt-5.2-codex)"
+    provider: codex
+    backend: codex
+    model: "gpt-5.2-codex"
+
+  # --- Google Antigravity CLI (`agy -p` + MCP) ---
+  - id: agy-default
+    label: "Antigravity CLI (agy)"
+    provider: antigravity
+    backend: agy
+    model: "default"

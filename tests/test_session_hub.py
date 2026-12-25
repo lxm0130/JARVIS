@@ -11,6 +11,7 @@ from jarvis.brain.vlm_provider import PlannedStep, VLMProvider
 from jarvis.config import JarvisSettings
 from jarvis.executor.mock_driver import MockDeviceState, MockDriver
 from jarvis.hub.session_hub import SessionHub
+from jarvis.hub.voice import VoiceTranscriber
 from jarvis.hub.web import build_hub_app
 from jarvis.mcp_server.server import create_mcp_server
 from jarvis.models.screen import ForegroundInfo, ScreenCapture
@@ -183,3 +184,51 @@ async def test_agent_aborts_immediately_when_phone_abort_triggered() -> None:
     result = await orchestrator.run("Do a multi-step task")
     assert result.success is False
     assert result.stopped_reason == "user_aborted"
+
+
+def test_hub_voice_upload_auth_unconfigured_and_transcribe() -> None:
+    hub = SessionHub()
+    headers = {"Authorization": "Bearer voice-tok"}
+
+    # Without transcriber -> 501 (and requires Bearer auth)
+    app_no_stt = build_hub_app(hub, auth_token="voice-tok")
+    c0 = TestClient(app_no_stt)
+    assert c0.post("/api/voice", files={"file": ("a.m4a", b"fake-audio", "audio/mp4")}).status_code == 401
+    unconf = c0.post(
+        "/api/voice",
+        headers=headers,
+        files={"file": ("a.m4a", b"fake-audio", "audio/mp4")},
+    )
+    assert unconf.status_code == 501
+
+    # With transcriber -> transcribes and enqueues voice user message
+    class DummyTranscriber(VoiceTranscriber):
+        async def transcribe(
+            self,
+            audio_bytes: bytes,
+            *,
+            filename: str = "voice.m4a",
+            content_type: str = "audio/mp4",
+        ) -> str:
+            assert audio_bytes == b"fake-m4a-bytes"
+            assert filename == "clip.m4a"
+            assert "audio" in content_type
+            return "打开系统设置"
+
+    app_stt = build_hub_app(hub, auth_token="voice-tok", voice_transcriber=DummyTranscriber())
+    c1 = TestClient(app_stt)
+    resp = c1.post(
+        "/api/voice",
+        headers=headers,
+        files={"file": ("clip.m4a", b"fake-m4a-bytes", "audio/mp4")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["text"] == "打开系统设置"
+    assert body["message"]["source"] == "voice"
+
+    unread = hub.pop_unread_user_messages(mark_read=True)
+    assert len(unread) == 1
+    assert unread[0].text == "打开系统设置"
+    assert unread[0].source == "voice"

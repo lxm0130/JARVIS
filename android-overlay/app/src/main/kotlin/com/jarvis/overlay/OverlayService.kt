@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -38,6 +39,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
@@ -65,6 +67,9 @@ class OverlayService : Service() {
     private lateinit var headerDot: View
     private lateinit var headerStatus: TextView
     private lateinit var ttsToggleBtn: TextView
+    private lateinit var modelChipBtn: TextView
+    private lateinit var modelPickerScroll: ScrollView
+    private lateinit var modelPickerContainer: LinearLayout
     private lateinit var messagesScroll: ScrollView
     private lateinit var messagesContainer: LinearLayout
     private lateinit var approvalsContainer: LinearLayout
@@ -73,6 +78,8 @@ class OverlayService : Service() {
 
     private var hubClient: JarvisHubClient? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var voiceRecordingFile: File? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var ttsEnabled = false
@@ -84,6 +91,9 @@ class OverlayService : Service() {
 
     private val renderedMsgIds = HashSet<String>()
     private val pendingApprovals = LinkedHashMap<String, ApprovalItem>()
+    private var availableModels: List<ModelProfileInfo> = emptyList()
+    private var activeModelId: String = ""
+    private var isModelPickerOpen: Boolean = false
 
     private var savedPillX = 24
     private var savedPillY = 260
@@ -132,6 +142,7 @@ class OverlayService : Service() {
         isRunning = false
         hubClient?.stop()
         hubClient = null
+        releaseMediaRecorder(deleteFile = true)
         speechRecognizer?.destroy()
         speechRecognizer = null
         tts?.stop()
@@ -183,6 +194,9 @@ class OverlayService : Service() {
             is HubEvent.Snapshot -> {
                 isConnected = true
                 runningGoal = event.runningGoal
+                availableModels = event.availableModels
+                activeModelId = event.activeModelId
+                updateModelSelectorUi()
                 messagesContainer.removeAllViews()
                 renderedMsgIds.clear()
                 event.messages.takeLast(30).forEach { addMessageView(it, speak = false) }
@@ -193,6 +207,12 @@ class OverlayService : Service() {
                 if (pendingApprovals.isNotEmpty() && !isExpanded) {
                     setExpanded(true)
                 }
+            }
+
+            is HubEvent.ModelChanged -> {
+                activeModelId = event.activeModelId
+                isModelPickerOpen = false
+                updateModelSelectorUi()
             }
 
             is HubEvent.MessageReceived -> {
@@ -385,6 +405,47 @@ class OverlayService : Service() {
         header.addView(collapseBtn)
         sheet.addView(header)
 
+        // --- Model Selector Bar & Inline Collapsible Picker ---
+        val modelBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(6))
+        }
+        modelChipBtn = TextView(this).apply {
+            text = "🤖 模型：未加载 ▾"
+            textSize = 12f
+            setTextColor(Color.parseColor("#93C5FD"))
+            background = roundedBg("#172554", 12, "#3B82F6", 1)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener {
+                isModelPickerOpen = !isModelPickerOpen
+                updateModelSelectorUi()
+            }
+        }
+        modelBar.addView(
+            modelChipBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        sheet.addView(modelBar)
+
+        modelPickerContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        modelPickerScroll = ScrollView(this).apply {
+            visibility = View.GONE
+            background = roundedBg("#0B1220", 14, "#334155", 1)
+            addView(modelPickerContainer)
+        }
+        sheet.addView(
+            modelPickerScroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(165)).apply {
+                bottomMargin = dp(6)
+            },
+        )
+
         // --- Messages Scroll ---
         messagesContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -536,6 +597,86 @@ class OverlayService : Service() {
         }
     }
 
+    private fun updateModelSelectorUi() {
+        if (!::modelChipBtn.isInitialized) return
+        val active = availableModels.firstOrNull { it.id == activeModelId }
+        val arrow = if (isModelPickerOpen) "▴" else "▾"
+        modelChipBtn.text = when {
+            active != null -> "🤖 ${active.label} $arrow"
+            availableModels.isNotEmpty() -> "🤖 选择模型 $arrow"
+            else -> "🤖 模型列表加载中 $arrow"
+        }
+
+        modelPickerScroll.visibility = if (isModelPickerOpen && availableModels.isNotEmpty()) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+
+        if (!isModelPickerOpen) return
+        modelPickerContainer.removeAllViews()
+        for (item in availableModels) {
+            val isSelected = item.id == activeModelId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = when {
+                    isSelected -> roundedBg("#1E3A8A", 10, "#60A5FA", 1)
+                    item.available -> roundedBg("#1E293B", 10, "#334155", 1)
+                    else -> roundedBg("#111827", 10, "#1F2937", 1)
+                }
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                isClickable = true
+                setOnClickListener {
+                    if (!item.available) {
+                        val reason = item.unavailableReason.ifBlank { "服务端未配置" }
+                        addMessageView(
+                            ChatMessage("", "system", "模型 [${item.label}] 不可用：$reason", "system", "alert", ""),
+                            speak = false,
+                        )
+                    } else {
+                        isModelPickerOpen = false
+                        updateModelSelectorUi()
+                        hubClient?.selectModel(item.id)
+                    }
+                }
+            }
+
+            val title = TextView(this).apply {
+                val prefix = if (isSelected) "✓ " else ""
+                text = "$prefix${item.label}"
+                textSize = 12.5f
+                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(
+                    Color.parseColor(
+                        when {
+                            isSelected -> "#EFF6FF"
+                            item.available -> "#E2E8F0"
+                            else -> "#64748B"
+                        }
+                    )
+                )
+            }
+            val sub = TextView(this).apply {
+                text = if (item.available) {
+                    "${item.provider} · ${item.model}"
+                } else {
+                    "${item.provider} · 不可用（${item.unavailableReason.ifBlank { "未配置" }}）"
+                }
+                textSize = 10.5f
+                setTextColor(Color.parseColor(if (item.available) "#94A3B8" else "#F87171"))
+            }
+
+            row.addView(title)
+            row.addView(sub)
+            modelPickerContainer.addView(
+                row,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(5)
+                },
+            )
+        }
+    }
+
     private fun updateConnectionUi(connected: Boolean, label: String) {
         headerStatus.text = "JARVIS · $label"
         pillLabel.text = when {
@@ -662,10 +803,7 @@ class OverlayService : Service() {
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            addMessageView(
-                ChatMessage("", "system", "系统未检测到离线/在线语音识别服务，请直接用手机输入法语音键。", "system", "alert", ""),
-                speak = false
-            )
+            toggleFallbackAudioRecording()
             return
         }
 
@@ -721,6 +859,74 @@ class OverlayService : Service() {
         micBtn.background = roundedBg(if (active) "#EF4444" else "#334155", 18)
         if (active) {
             headerStatus.text = "JARVIS · 正在聆听..."
+        }
+    }
+
+    private fun releaseMediaRecorder(deleteFile: Boolean) {
+        runCatching { mediaRecorder?.stop() }
+        runCatching { mediaRecorder?.reset() }
+        runCatching { mediaRecorder?.release() }
+        mediaRecorder = null
+        if (deleteFile) {
+            voiceRecordingFile?.delete()
+            voiceRecordingFile = null
+        }
+    }
+
+    private fun toggleFallbackAudioRecording() {
+        if (isRecording && mediaRecorder != null) {
+            val recorded = voiceRecordingFile
+            releaseMediaRecorder(deleteFile = false)
+            voiceRecordingFile = null
+            setRecordingUi(false)
+            if (recorded == null || !recorded.exists() || recorded.length() < 512L) {
+                recorded?.delete()
+                headerStatus.text = "JARVIS · 录音过短，已取消"
+                return
+            }
+            headerStatus.text = "JARVIS · 正在上传语音转写..."
+            hubClient?.uploadVoiceAudio(recorded) { ok, msg ->
+                headerStatus.text = if (ok) "JARVIS · $msg" else "JARVIS · 已连接"
+                if (!ok) {
+                    addMessageView(
+                        ChatMessage("", "system", msg, "system", "alert", ""),
+                        speak = false,
+                    )
+                }
+            }
+            return
+        }
+
+        val outFile = File(cacheDir, "jarvis_voice_${System.currentTimeMillis()}.m4a")
+        try {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(16000)
+                setAudioEncodingBitRate(32000)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            mediaRecorder = recorder
+            voiceRecordingFile = outFile
+            setRecordingUi(true)
+            headerStatus.text = "JARVIS · 录音中（再点🎤发送转写）"
+        } catch (e: Exception) {
+            outFile.delete()
+            releaseMediaRecorder(deleteFile = true)
+            setRecordingUi(false)
+            addMessageView(
+                ChatMessage("", "system", "录音启动失败：${e.message ?: "请检查麦克风占用"}", "system", "alert", ""),
+                speak = false,
+            )
         }
     }
 

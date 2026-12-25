@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
@@ -22,6 +23,7 @@ class RootAction(str, Enum):
     CHECK_ROOT_ID = "check_root_id"
     GET_SELINUX_MODE = "get_selinux_mode"
     SCREENCAP_PNG = "screencap_png"
+    SCREENRECORD_H264 = "screenrecord_h264"
     DUMPSYS_TOP_ACTIVITY = "dumpsys_top_activity"
     INPUT_TAP = "input_tap"
     INPUT_SWIPE = "input_swipe"
@@ -98,6 +100,19 @@ class RootExecutor:
         if action == RootAction.SCREENCAP_PNG:
             # Disable PTY ONLCR (\n -> \r\n) translation under Magisk/KernelSU su and stream PNG to stdout
             return "stty -onlcr 2>/dev/null; screencap -p"
+
+        if action == RootAction.SCREENRECORD_H264:
+            width = self._require_int_range(params.get("width"), "width", 128, 4096)
+            height = self._require_int_range(params.get("height"), "height", 128, 4096)
+            bit_rate = self._require_int_range(
+                params.get("bit_rate", 4_000_000), "bit_rate", 500_000, 20_000_000
+            )
+            time_limit = self._require_int_range(params.get("time_limit", 180), "time_limit", 5, 180)
+            return (
+                "stty -onlcr 2>/dev/null; "
+                f"screenrecord --output-format=h264 --size {width}x{height} "
+                f"--bit-rate {bit_rate} --time-limit {time_limit} -"
+            )
 
         if action == RootAction.DUMPSYS_TOP_ACTIVITY:
             return "dumpsys activity activities"
@@ -251,3 +266,63 @@ class RootExecutor:
         if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
             raise RootSecurityError(f"Parameter '{name}' must be int in [{lo}, {hi}], got {val!r}")
         return val
+
+
+class LocalRootExecutor(RootExecutor):
+    """On-device whitelisted RootExecutor running directly on Android without ADB.
+
+    Reuses the exact `RootAction` command whitelist and strict parameter validation of
+    `RootExecutor`, executing commands directly via `su -c` (e.g. from Termux) or
+    `/system/bin/sh -c` (when already running as uid 0 under Magisk).
+    """
+
+    _LOCAL_READONLY_QUERIES = {
+        ("shell", "wm", "size"): ["wm", "size"],
+        ("shell", "dumpsys", "input"): ["dumpsys", "input"],
+        ("shell", "getprop", "ro.product.model"): ["getprop", "ro.product.model"],
+        ("shell", "getprop", "ro.build.version.release"): ["getprop", "ro.build.version.release"],
+        ("shell", "getprop", "ro.build.version.sdk"): ["getprop", "ro.build.version.sdk"],
+    }
+
+    def __init__(
+        self,
+        *,
+        use_root: bool = True,
+        already_root: bool | None = None,
+        su_path: str = "su",
+        shell_path: str = "/system/bin/sh",
+        timeout: float = 15.0,
+    ) -> None:
+        super().__init__(adb_path="", serial="on-device-local", use_root=use_root, timeout=timeout)
+        if already_root is None:
+            geteuid = getattr(os, "geteuid", None)
+            self.already_root = bool(geteuid() == 0) if callable(geteuid) else False
+        else:
+            self.already_root = already_root
+        self.su_path = su_path
+        self.shell_path = shell_path
+
+    def build_host_argv(
+        self,
+        action: RootAction,
+        *,
+        binary_stdout: bool = False,
+        force_no_root: bool = False,
+        **params: Any,
+    ) -> list[str]:
+        del binary_stdout
+        remote_cmd = self.build_remote_command(action, **params)
+        if self.use_root and not force_no_root and not self.already_root:
+            return [self.su_path, "-c", remote_cmd]
+        return [self.shell_path, "-c", remote_cmd]
+
+    def _run_with_tcp_retry(self, argv: list[str], timeout: float) -> CommandResult:
+        proc = subprocess.run(argv, capture_output=True, timeout=timeout, check=False)
+        return CommandResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+
+    def run_readonly_adb_query(self, query_args: list[str], timeout: float = 10.0) -> CommandResult:
+        key = tuple(query_args)
+        local_argv = self._LOCAL_READONLY_QUERIES.get(key)
+        if local_argv is None:
+            raise RootSecurityError(f"Read-only local query not in whitelist: {query_args!r}")
+        return self._run_with_tcp_retry(local_argv, timeout=timeout)

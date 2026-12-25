@@ -17,7 +17,9 @@ from jarvis.executor.coords import CoordinateOutOfBoundsError
 from jarvis.executor.daemon_driver import OnDeviceDaemonDriver
 from jarvis.executor.mock_driver import MockDriver
 from jarvis.executor.root_executor import RootExecutor, RootSecurityError
+from jarvis.executor.scrcpy_stream import ScrcpyFrameStream
 from jarvis.hub.session_hub import SessionHub
+from jarvis.hub.voice import OpenAICompatibleVoiceTranscriber, VoiceTranscriber
 from jarvis.hub.web import build_hub_app
 from jarvis.mcp_server.auth import BearerAuthMiddleware, validate_network_binding
 from jarvis.models.actions import ActionResult, CoordSpace
@@ -284,13 +286,28 @@ def create_driver_from_settings(settings: JarvisSettings) -> DeviceDriver:
             serial=settings.adb_serial,
             use_root=settings.use_root,
         )
-        return AdbRootDriver(
+        driver = AdbRootDriver(
             executor=executor,
             screen_max_dim=settings.screen_max_dim,
             screen_quality=settings.screen_quality,
             prefer_silent_capture=settings.prefer_silent_capture,
             min_dhash_diff=settings.min_dhash_diff,
         )
+        if settings.frame_stream_mode in ("scrcpy", "screenrecord"):
+            stream = ScrcpyFrameStream(
+                executor=executor,
+                decode_frame=driver.decode_stream_frame,
+                mode=settings.frame_stream_mode,
+                max_size=settings.screen_max_dim,
+                max_fps=settings.stream_max_fps,
+                bit_rate=settings.stream_bit_rate,
+                scrcpy_server_path=settings.scrcpy_server_path,
+                scrcpy_server_version=settings.scrcpy_server_version,
+                ffmpeg_path=settings.ffmpeg_path,
+                display_size_probe=driver.probe_display_size,
+            )
+            driver.frame_buffer.attach_stream(stream)
+        return driver
     if settings.driver == "daemon":
         return OnDeviceDaemonDriver(
             base_url=settings.daemon_base_url,
@@ -449,10 +466,25 @@ def create_mcp_server(
     return mcp, service
 
 
+def create_voice_transcriber(cfg: JarvisSettings) -> VoiceTranscriber | None:
+    if not cfg.stt_api_key:
+        return None
+    return OpenAICompatibleVoiceTranscriber(
+        api_key=cfg.stt_api_key,
+        base_url=cfg.stt_base_url,
+        model=cfg.stt_model,
+        language=cfg.stt_language,
+    )
+
+
 def _start_embedded_hub_thread(hub: SessionHub, cfg: JarvisSettings) -> None:
     """Launch the Mobile PWA Hub in a background thread when MCP runs over stdio (Method C)."""
     validate_network_binding(cfg.hub_host, cfg.mcp_auth_token)
-    hub_app = build_hub_app(hub, auth_token=cfg.mcp_auth_token)
+    hub_app = build_hub_app(
+        hub,
+        auth_token=cfg.mcp_auth_token,
+        voice_transcriber=create_voice_transcriber(cfg),
+    )
 
     def _runner() -> None:
         try:
@@ -474,8 +506,16 @@ def _start_embedded_hub_thread(hub: SessionHub, cfg: JarvisSettings) -> None:
 
 def run_server(settings: JarvisSettings | None = None, *, with_agent_worker: bool = False) -> None:
     """Start the MCP server over stdio or unified Streamable HTTP (+ Mobile PWA Hub)."""
+    from jarvis.brain.model_registry import ModelRegistry
+
     cfg = settings or JarvisSettings()
     hub = SessionHub()
+    registry = ModelRegistry.from_settings(cfg)
+    hub.configure_models(
+        registry.list_public_info(),
+        registry.resolve_initial_model_id(),
+        on_model_changed=registry.save_persisted_model_id,
+    )
     mcp, service = create_mcp_server(cfg, hub=hub)
 
     if cfg.mcp_transport == "stdio":
@@ -490,14 +530,36 @@ def run_server(settings: JarvisSettings | None = None, *, with_agent_worker: boo
         mcp_asgi = BearerAuthMiddleware(mcp_asgi, expected_token=cfg.mcp_auth_token)
 
     app = (
-        build_hub_app(hub, auth_token=cfg.mcp_auth_token, mcp_app=mcp_asgi)
+        build_hub_app(
+            hub,
+            auth_token=cfg.mcp_auth_token,
+            mcp_app=mcp_asgi,
+            voice_transcriber=create_voice_transcriber(cfg),
+        )
         if cfg.hub_enabled
         else mcp_asgi
     )
 
+    if hasattr(app, "router") and hasattr(app.router, "lifespan_context"):
+        from collections.abc import AsyncIterator
+        from contextlib import asynccontextmanager
+
+        prev_lifespan: Any = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def _driver_lifespan(starlette_app: Any) -> AsyncIterator[None]:
+            async with prev_lifespan(starlette_app):
+                await service.driver.start()
+                try:
+                    yield
+                finally:
+                    await service.driver.stop()
+
+        app.router.lifespan_context = _driver_lifespan
+
     if with_agent_worker:
         from jarvis.brain.hub_worker import start_hub_agent_worker
 
-        start_hub_agent_worker(app, hub=hub, service=service, settings=cfg)
+        start_hub_agent_worker(app, hub=hub, service=service, settings=cfg, registry=registry)
 
     uvicorn.run(app, host=cfg.mcp_host, port=cfg.mcp_port, log_level="info")

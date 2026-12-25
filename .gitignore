@@ -15,6 +15,8 @@ venv/
 # Environment & Secrets
 .env
 .env.local
+.daemon_token
+.jarvis_model_state.json
 *.pem
 *.key
 
