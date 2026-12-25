@@ -94,6 +94,9 @@ class OverlayService : Service() {
     private var availableModels: List<ModelProfileInfo> = emptyList()
     private var activeModelId: String = ""
     private var isModelPickerOpen: Boolean = false
+    private var orInputDraft: String = ""
+    private var orSearchStatus: String = ""
+    private var orSearchResults: List<OpenRouterCatalogItem> = emptyList()
 
     private var savedPillX = 24
     private var savedPillY = 260
@@ -210,6 +213,9 @@ class OverlayService : Service() {
             }
 
             is HubEvent.ModelChanged -> {
+                if (event.availableModels != null) {
+                    availableModels = event.availableModels
+                }
                 activeModelId = event.activeModelId
                 isModelPickerOpen = false
                 updateModelSelectorUi()
@@ -441,7 +447,7 @@ class OverlayService : Service() {
         }
         sheet.addView(
             modelPickerScroll,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(165)).apply {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(215)).apply {
                 bottomMargin = dp(6)
             },
         )
@@ -615,6 +621,123 @@ class OverlayService : Service() {
 
         if (!isModelPickerOpen) return
         modelPickerContainer.removeAllViews()
+
+        // --- Inline OpenRouter Custom Model ID Input + Live Vision Catalog Search ---
+        val orBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg("#131C2E", 10, "#3B82F6", 1)
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+        }
+        val orEdit = EditText(this).apply {
+            hint = "OpenRouter 任意 ID 或搜词..."
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setText(orInputDraft)
+            background = null
+            textSize = 12f
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_DONE
+        }
+        orBar.addView(orEdit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val useBtn = makeHeaderChip("使用", "#2563EB", "#FFFFFF") {
+            val slug = orEdit.text.toString().trim()
+            orInputDraft = slug
+            if (slug.isEmpty()) {
+                orSearchStatus = "请输入如 openai/gpt-4o-mini 或 qwen/qwen2.5-vl-72b-instruct:free"
+                updateModelSelectorUi()
+            } else {
+                hideKeyboard()
+                orSearchResults = emptyList()
+                orSearchStatus = ""
+                isModelPickerOpen = false
+                updateModelSelectorUi()
+                hubClient?.selectCustomOpenRouterModel(slug)
+            }
+        }
+        orBar.addView(
+            useBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            },
+        )
+
+        val searchBtn = makeHeaderChip("搜库", "#1E293B", "#93C5FD") {
+            val q = orEdit.text.toString().trim()
+            orInputDraft = q
+            orSearchStatus = "正在搜索 OpenRouter 视觉模型..."
+            orSearchResults = emptyList()
+            updateModelSelectorUi()
+            hubClient?.searchOpenRouterModels(q, visionOnly = true, limit = 20) { _, items, msg ->
+                orSearchResults = items
+                orSearchStatus = msg
+                if (isModelPickerOpen) updateModelSelectorUi()
+            }
+        }
+        orBar.addView(
+            searchBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            },
+        )
+
+        modelPickerContainer.addView(
+            orBar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            },
+        )
+
+        if (orSearchStatus.isNotBlank()) {
+            val statusTv = TextView(this).apply {
+                text = orSearchStatus
+                textSize = 11f
+                setTextColor(Color.parseColor("#93C5FD"))
+                setPadding(dp(4), 0, dp(4), dp(4))
+            }
+            modelPickerContainer.addView(statusTv)
+        }
+
+        for (hit in orSearchResults) {
+            val hitRow = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg("#172554", 10, "#2563EB", 1)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener {
+                    hideKeyboard()
+                    orInputDraft = hit.id
+                    orSearchResults = emptyList()
+                    orSearchStatus = ""
+                    isModelPickerOpen = false
+                    updateModelSelectorUi()
+                    hubClient?.selectCustomOpenRouterModel(hit.id)
+                }
+            }
+            val hitTitle = TextView(this).apply {
+                text = "🌐 ${hit.id}"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#EFF6FF"))
+            }
+            val hitSub = TextView(this).apply {
+                val ctxText = if (hit.contextLength > 0) " · ${hit.contextLength / 1000}k ctx" else ""
+                text = "${hit.name}$ctxText"
+                textSize = 10.5f
+                setTextColor(Color.parseColor("#93C5FD"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            hitRow.addView(hitTitle)
+            hitRow.addView(hitSub)
+            modelPickerContainer.addView(
+                hitRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(4)
+                },
+            )
+        }
+
         for (item in availableModels) {
             val isSelected = item.id == activeModelId
             val row = LinearLayout(this).apply {

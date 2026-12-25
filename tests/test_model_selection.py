@@ -335,3 +335,122 @@ async def test_dynamic_hub_worker_routes_by_selected_model() -> None:
     await dispatch_hub_message("再次检查界面", hub=hub, service=service, settings=settings, registry=registry)
 
     assert used_models == ["gemini-helium", "openrouter-gpt4o-mini"]
+
+
+async def test_custom_openrouter_arbitrary_model_persist_search_and_hub_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-live-test-key")
+    state_file = tmp_path / "or_state.json"
+    cfg = JarvisSettings(openrouter_api_key="or-live-test-key", model_state_path=state_file)
+    registry = ModelRegistry.from_settings(cfg)
+
+    # Rejects malformed OpenRouter slugs
+    with pytest.raises(ValueError):
+        registry.register_custom_openrouter_model("not-a-valid-slug")
+    with pytest.raises(ValueError):
+        registry.register_custom_openrouter_model("bad/model;rm -rf /")
+
+    # Reuses preset profile when exact slug matches preset
+    reused = registry.register_custom_openrouter_model("openai/gpt-4o-mini")
+    assert reused.id == "openrouter-gpt4o-mini"
+
+    # Dynamically registers arbitrary OpenRouter model & persists across reload
+    added = registry.register_custom_openrouter_model("qwen/qwen2.5-vl-72b-instruct:free")
+    assert added.id == "openrouter:qwen/qwen2.5-vl-72b-instruct:free"
+    assert added.available is True
+    registry.save_persisted_model_id(added.id)
+
+    registry_reloaded = ModelRegistry.from_settings(cfg)
+    assert registry_reloaded.resolve_initial_model_id() == "openrouter:qwen/qwen2.5-vl-72b-instruct:free"
+    assert registry_reloaded.get_profile("openrouter:qwen/qwen2.5-vl-72b-instruct:free") is not None
+
+    # Search OpenRouter live catalog with vision filtering & caching
+    fetch_calls = 0
+
+    def _or_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fetch_calls
+        fetch_calls += 1
+        assert str(request.url) == "https://openrouter.ai/api/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "qwen/qwen2.5-vl-72b-instruct:free",
+                        "name": "Qwen 2.5 VL 72B (free)",
+                        "context_length": 32768,
+                        "architecture": {"input_modalities": ["text", "image"]},
+                        "pricing": {"prompt": "0"},
+                    },
+                    {
+                        "id": "deepseek/deepseek-r1",
+                        "name": "DeepSeek R1 (text only)",
+                        "context_length": 65536,
+                        "architecture": {"input_modalities": ["text"]},
+                        "pricing": {"prompt": "0.000001"},
+                    },
+                    {
+                        "id": "meta-llama/llama-4-maverick",
+                        "name": "Llama 4 Maverick Vision",
+                        "context_length": 131072,
+                        "architecture": {"modality": "text+image->text"},
+                        "pricing": {"prompt": "0.0000002"},
+                    },
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(_or_handler)
+    vision_hits = await registry.search_openrouter_models(query="", vision_only=True, transport=transport)
+    assert [m["id"] for m in vision_hits] == [
+        "qwen/qwen2.5-vl-72b-instruct:free",
+        "meta-llama/llama-4-maverick",
+    ]
+    # Second call hits in-memory cache (no second HTTP fetch)
+    qwen_hits = await registry.search_openrouter_models(query="qwen", vision_only=True, transport=transport)
+    assert len(qwen_hits) == 1 and qwen_hits[0]["id"] == "qwen/qwen2.5-vl-72b-instruct:free"
+    assert fetch_calls == 1
+
+    # Hub REST + WebSocket custom model selection & catalog endpoint
+    hub = SessionHub()
+    hub.configure_models(
+        registry.list_public_info(),
+        registry.resolve_initial_model_id(),
+        on_model_changed=registry.save_persisted_model_id,
+        custom_openrouter_resolver=registry.register_custom_openrouter_model,
+        openrouter_catalog_search=lambda **kw: registry.search_openrouter_models(transport=transport, **kw),
+    )
+    app = build_hub_app(hub, auth_token="or-tok")
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer or-tok"}
+
+    assert client.get("/api/openrouter/models").status_code == 401
+    cat_resp = client.get("/api/openrouter/models?q=llama&vision_only=true", headers=headers)
+    assert cat_resp.status_code == 200
+    assert cat_resp.json()["models"][0]["id"] == "meta-llama/llama-4-maverick"
+
+    post_custom = client.post(
+        "/api/model",
+        headers=headers,
+        json={"provider": "openrouter", "custom_model": "meta-llama/llama-4-maverick"},
+    )
+    assert post_custom.status_code == 200
+    assert post_custom.json()["active_model_id"] == "openrouter:meta-llama/llama-4-maverick"
+
+    with client.websocket_connect("/ws?token=or-tok") as ws:
+        _ = ws.receive_json()  # initial snapshot
+        ws.send_json(
+            {
+                "type": "select_model",
+                "provider": "openrouter",
+                "custom_model": "google/gemini-3-flash-preview",
+            }
+        )
+        ev = ws.receive_json()
+        assert ev["type"] == "model_changed"
+        assert ev["data"]["active_model_id"] == "openrouter:google/gemini-3-flash-preview"
+        assert any(
+            m["id"] == "openrouter:google/gemini-3-flash-preview"
+            for m in ev["data"]["available_models"]
+        )

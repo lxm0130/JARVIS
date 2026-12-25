@@ -72,6 +72,24 @@
       padding: 5px 10px; font-size: 12.5px; outline: none; cursor: pointer;
     }
     .model-select:focus { border-color: var(--accent); }
+    .or-btn {
+      flex-shrink: 0; border: 1px solid rgba(59, 130, 246, 0.45);
+      background: rgba(37, 99, 235, 0.18); color: #93c5fd;
+      border-radius: 10px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+    }
+    .or-results {
+      max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+      margin-top: 10px;
+    }
+    .or-item {
+      text-align: left; width: 100%; background: #0b0f17; color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; cursor: pointer;
+    }
+    .or-item:active { border-color: var(--accent); }
+    .or-item .or-id { font-size: 12.5px; font-weight: 600; word-break: break-all; }
+    .or-item .or-name { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .modal-row { display: flex; gap: 8px; }
+    .modal-row button.secondary { background: #1e293b; color: #cbd5e1; }
 
     .messages {
       flex: 1; overflow-y: auto; padding: 14px 12px 10px;
@@ -195,6 +213,7 @@
       <select id="modelSelect" class="model-select" title="切换大脑模型">
         <option value="">正在加载模型列表...</option>
       </select>
+      <button id="orPickerBtn" type="button" class="or-btn" title="手动输入或搜索任意 OpenRouter 模型">自选 OR</button>
     </div>
 
     <div id="messages" class="messages"></div>
@@ -227,6 +246,21 @@
     </div>
   </div>
 
+  <div id="orModal" class="modal-backdrop">
+    <div class="modal">
+      <h3>OpenRouter 任意模型选择</h3>
+      <p>直接输入任意 OpenRouter 模型 ID（如 <code>qwen/qwen2.5-vl-72b-instruct:free</code>）立即使用，或输入关键词搜索支持视觉的模型库。</p>
+      <input id="orModelInput" type="text" placeholder="provider/model 或搜索关键词（如 gemini / claude / qwen）" />
+      <div class="modal-row">
+        <button id="orApplyBtn" type="button">使用此 ID</button>
+        <button id="orSearchBtn" type="button" class="secondary">搜视觉库</button>
+        <button id="orCloseBtn" type="button" class="secondary" style="flex:0 0 auto;width:auto;padding:10px 12px;">关</button>
+      </div>
+      <div id="orStatus" style="font-size:11.5px;color:#94a3b8;margin-top:8px;"></div>
+      <div id="orResults" class="or-results"></div>
+    </div>
+  </div>
+
   <script>
     const qsToken = new URLSearchParams(location.search).get("token");
     if (qsToken) {
@@ -253,6 +287,10 @@
     const voiceHint = document.getElementById("voiceHint");
     const tokenModal = document.getElementById("tokenModal");
     const tokenInput = document.getElementById("tokenInput");
+    const orModal = document.getElementById("orModal");
+    const orModelInput = document.getElementById("orModelInput");
+    const orStatus = document.getElementById("orStatus");
+    const orResults = document.getElementById("orResults");
 
     function updateTtsBtn() {
       ttsBtn.textContent = ttsEnabled ? "🔊 语音" : "🔇 语音";
@@ -332,6 +370,7 @@
       if (!nextId || nextId === activeModelId) return;
       try {
         const res = await apiFetch("/api/model", { model_id: nextId });
+        if (res.models) availableModels = res.models;
         if (res.active_model_id) {
           activeModelId = res.active_model_id;
           renderModels();
@@ -340,6 +379,65 @@
         renderModels();
       }
     };
+
+    async function applyCustomOpenRouter(slug) {
+      const clean = (slug || "").trim();
+      if (!clean) {
+        orStatus.textContent = "请输入 OpenRouter 模型 ID（如 openai/gpt-4o-mini）";
+        return;
+      }
+      orStatus.textContent = "正在切换为 " + clean + "...";
+      try {
+        const res = await apiFetch("/api/model", { provider: "openrouter", custom_model: clean });
+        if (res.error) {
+          orStatus.textContent = "切换失败：" + res.error;
+          return;
+        }
+        if (res.models) availableModels = res.models;
+        if (res.active_model_id) activeModelId = res.active_model_id;
+        renderModels();
+        orModal.classList.remove("open");
+      } catch (err) {
+        orStatus.textContent = "切换失败：" + (err.message || err);
+      }
+    }
+
+    async function searchOpenRouterCatalog() {
+      const q = orModelInput.value.trim();
+      orStatus.textContent = "正在搜索 OpenRouter 视觉模型库...";
+      orResults.innerHTML = "";
+      try {
+        const qs = new URLSearchParams({ q, vision_only: "true", limit: "30" });
+        const res = await apiFetch("/api/openrouter/models?" + qs.toString());
+        if (res.error) {
+          orStatus.textContent = res.error;
+          return;
+        }
+        const items = res.models || [];
+        orStatus.textContent = items.length ? `找到 ${items.length} 个支持视觉的模型（点击即切换）：` : "未找到匹配模型，也可直接输入完整 ID 点击「使用此 ID」。";
+        for (const item of items) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "or-item";
+          btn.innerHTML = `<div class="or-id"></div><div class="or-name"></div>`;
+          btn.querySelector(".or-id").textContent = item.id;
+          btn.querySelector(".or-name").textContent = item.name + (item.context_length ? ` · ${Math.round(item.context_length / 1000)}k ctx` : "");
+          btn.onclick = () => applyCustomOpenRouter(item.id);
+          orResults.appendChild(btn);
+        }
+      } catch (err) {
+        orStatus.textContent = "拉取目录失败，可直接手动输入完整模型 ID 使用。";
+      }
+    }
+
+    document.getElementById("orPickerBtn").onclick = () => {
+      orStatus.textContent = "";
+      orModal.classList.add("open");
+      orModelInput.focus();
+    };
+    document.getElementById("orCloseBtn").onclick = () => orModal.classList.remove("open");
+    document.getElementById("orApplyBtn").onclick = () => applyCustomOpenRouter(orModelInput.value);
+    document.getElementById("orSearchBtn").onclick = () => searchOpenRouterCatalog();
 
     function renderMessage(m, shouldSpeak = false) {
       if (document.getElementById(m.id)) return;
@@ -495,6 +593,9 @@
             statusText.textContent = "执行中：" + msg.data.running_goal;
           }
         } else if (msg.type === "model_changed") {
+          if (Array.isArray(msg.data.available_models)) {
+            availableModels = msg.data.available_models;
+          }
           activeModelId = msg.data.active_model_id || activeModelId;
           renderModels();
         } else if (msg.type === "message") {

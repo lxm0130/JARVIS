@@ -30,6 +30,13 @@ data class ModelProfileInfo(
     val unavailableReason: String,
 )
 
+data class OpenRouterCatalogItem(
+    val id: String,
+    val name: String,
+    val contextLength: Int,
+    val supportsVision: Boolean,
+)
+
 sealed class HubEvent {
     data object Connected : HubEvent()
     data class Disconnected(val reason: String) : HubEvent()
@@ -46,7 +53,10 @@ sealed class HubEvent {
     data class ApprovalResolved(val item: ApprovalItem) : HubEvent()
     data class StatusChanged(val runningGoal: String?, val abortRequested: Boolean) : HubEvent()
     data class CaptureVisibility(val hidden: Boolean) : HubEvent()
-    data class ModelChanged(val activeModelId: String) : HubEvent()
+    data class ModelChanged(
+        val activeModelId: String,
+        val availableModels: List<ModelProfileInfo>? = null,
+    ) : HubEvent()
 }
 
 object HubJsonParser {
@@ -113,7 +123,19 @@ object HubJsonParser {
                 }
 
                 "capture_visibility" -> HubEvent.CaptureVisibility(data.optBoolean("hidden", false))
-                "model_changed" -> HubEvent.ModelChanged(data.optString("active_model_id", ""))
+                "model_changed" -> {
+                    val modelArr = data.optJSONArray("available_models")
+                    val models: List<ModelProfileInfo>? = if (modelArr != null) {
+                        buildList<ModelProfileInfo> {
+                            for (i in 0 until modelArr.length()) {
+                                add(parseModelProfile(modelArr.getJSONObject(i)))
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    HubEvent.ModelChanged(data.optString("active_model_id", ""), models)
+                }
                 else -> null
             }
         } catch (_: Exception) {

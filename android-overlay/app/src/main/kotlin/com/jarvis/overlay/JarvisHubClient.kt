@@ -265,6 +265,83 @@ class JarvisHubClient(
         }
     }
 
+    fun selectCustomOpenRouterModel(rawSlug: String) {
+        val clean = rawSlug.trim()
+        if (clean.isEmpty()) return
+        val payload = JSONObject()
+            .put("type", "select_model")
+            .put("provider", "openrouter")
+            .put("custom_model", clean)
+            .toString()
+        val sent = webSocket?.send(payload) ?: false
+        if (!sent) {
+            postRest(
+                "/api/model",
+                JSONObject().put("provider", "openrouter").put("custom_model", clean),
+            )
+        }
+    }
+
+    fun searchOpenRouterModels(
+        query: String,
+        visionOnly: Boolean = true,
+        limit: Int = 25,
+        onResult: (ok: Boolean, items: List<OpenRouterCatalogItem>, message: String) -> Unit,
+    ) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isEmpty()) {
+            mainHandler.post { onResult(false, emptyList(), "未配置 Hub 地址") }
+            return
+        }
+        val url = "$cleanBase/api/openrouter/models" +
+            "?q=${Uri.encode(query.trim())}&vision_only=$visionOnly&limit=$limit"
+        val reqBuilder = Request.Builder().url(url).get()
+        if (token.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+        httpClient.newCall(reqBuilder.build()).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                mainHandler.post { onResult(false, emptyList(), "搜索失败：${e.message ?: "网络异常"}") }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: Response) {
+                response.use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.code != 200) {
+                        val err = runCatching { JSONObject(raw).optString("error", "") }.getOrDefault("")
+                        val msg = err.ifBlank { "搜索失败 (HTTP ${resp.code})" }
+                        mainHandler.post { onResult(false, emptyList(), msg) }
+                        return
+                    }
+                    val parsed = runCatching {
+                        val arr = JSONObject(raw).optJSONArray("models")
+                        buildList {
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val obj = arr.getJSONObject(i)
+                                    add(
+                                        OpenRouterCatalogItem(
+                                            id = obj.optString("id", ""),
+                                            name = obj.optString("name", obj.optString("id", "")),
+                                            contextLength = obj.optInt("context_length", 0),
+                                            supportsVision = obj.optBoolean("supports_vision", true),
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }.getOrElse { emptyList() }
+                    val msg = if (parsed.isNotEmpty()) {
+                        "找到 ${parsed.size} 个 OpenRouter 视觉模型（点选即用）"
+                    } else {
+                        "未搜到匹配项，可直接输入完整 ID 点「使用」"
+                    }
+                    mainHandler.post { onResult(true, parsed, msg) }
+                }
+            }
+        })
+    }
+
     fun uploadVoiceAudio(audioFile: File, onResult: (ok: Boolean, message: String) -> Unit) {
         val clean = baseUrl.trim().trimEnd('/')
         if (clean.isEmpty()) {

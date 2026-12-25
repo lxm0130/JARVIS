@@ -515,6 +515,8 @@ def run_server(settings: JarvisSettings | None = None, *, with_agent_worker: boo
         registry.list_public_info(),
         registry.resolve_initial_model_id(),
         on_model_changed=registry.save_persisted_model_id,
+        custom_openrouter_resolver=registry.register_custom_openrouter_model,
+        openrouter_catalog_search=registry.search_openrouter_models,
     )
     mcp, service = create_mcp_server(cfg, hub=hub)
 

@@ -125,7 +125,10 @@ def models() -> None:
 @app.command()
 def run(
     goal: str = typer.Argument(..., help="Natural-language goal to execute on the Android device"),
-    model: str | None = typer.Option(None, help="Model profile ID from config/models.yaml (e.g. gemini-helium, openrouter-gpt4o-mini, codex-default)"),
+    model: str | None = typer.Option(
+        None,
+        help="Model profile ID (e.g. gemini-helium, codex-default) or any OpenRouter slug (`openrouter:provider/model`)",
+    ),
     mcp_url: str | None = typer.Option(None, help="Remote MCP Streamable HTTP URL (e.g. http://127.0.0.1:8765/mcp)"),
     in_process: bool = typer.Option(False, help="Run against in-process AtomicControlService instead of remote MCP"),
     driver: str | None = typer.Option(None, help="Override driver when --in-process is used (mock|adb)"),

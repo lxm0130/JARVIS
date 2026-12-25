@@ -103,20 +103,49 @@ def build_hub_app(
         if not _token_valid(_extract_http_token(request), auth_token):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         body = await request.json()
+        custom_model = str(body.get("custom_model", "")).strip()
+        provider = str(body.get("provider", "")).strip().lower()
         model_id = str(body.get("model_id", "")).strip()
-        if not model_id:
-            return JSONResponse({"error": "model_id is required"}, status_code=400)
+
         try:
-            selected = await hub.set_active_model(model_id)
+            if custom_model and (provider in ("", "openrouter")):
+                selected = await hub.select_custom_openrouter_model(custom_model)
+            elif model_id:
+                selected = await hub.set_active_model(model_id)
+            else:
+                return JSONResponse({"error": "model_id or custom_model is required"}, status_code=400)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+
         return JSONResponse(
             {
                 "ok": True,
                 "active_model_id": selected.id,
                 "model": selected.model_dump(),
+                "models": [m.model_dump() for m in hub.available_models],
             }
         )
+
+    async def get_openrouter_models(request: Request) -> JSONResponse:
+        if not _token_valid(_extract_http_token(request), auth_token):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        q = request.query_params.get("q", "").strip()
+        vision_only = request.query_params.get("vision_only", "true").lower() != "false"
+        force_refresh = request.query_params.get("refresh", "false").lower() == "true"
+        try:
+            limit = int(request.query_params.get("limit", "30"))
+        except ValueError:
+            limit = 30
+        try:
+            items = await hub.search_openrouter_models(
+                query=q,
+                vision_only=vision_only,
+                limit=limit,
+                force_refresh=force_refresh,
+            )
+        except Exception as exc:
+            return JSONResponse({"error": f"拉取 OpenRouter 模型目录失败：{exc}"}, status_code=502)
+        return JSONResponse({"count": len(items), "models": items})
 
     async def post_voice(request: Request) -> JSONResponse:
         if not _token_valid(_extract_http_token(request), auth_token):
@@ -196,9 +225,13 @@ def build_hub_app(
                     await hub.resolve_approval(str(data.get("approval_id", "")), bool(data.get("approved")))
                 elif msg_type == "abort":
                     await hub.request_abort()
-                elif msg_type == "select_model" and data.get("model_id"):
+                elif msg_type == "select_model":
                     try:
-                        await hub.set_active_model(str(data["model_id"]))
+                        custom_slug = str(data.get("custom_model", "")).strip()
+                        if custom_slug:
+                            await hub.select_custom_openrouter_model(custom_slug)
+                        elif data.get("model_id"):
+                            await hub.set_active_model(str(data["model_id"]))
                     except ValueError as exc:
                         await hub.post_assistant_reply(f"切换模型失败：{exc}", kind="alert")
         except WebSocketDisconnect:
@@ -213,6 +246,7 @@ def build_hub_app(
         Route("/api/snapshot", get_snapshot, methods=["GET"]),
         Route("/api/models", get_models, methods=["GET"]),
         Route("/api/model", post_select_model, methods=["POST"]),
+        Route("/api/openrouter/models", get_openrouter_models, methods=["GET"]),
         Route("/api/messages", post_message, methods=["POST"]),
         Route("/api/voice", post_voice, methods=["POST"]),
         Route("/api/approvals/{approval_id}", resolve_approval, methods=["POST"]),

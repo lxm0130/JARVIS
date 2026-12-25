@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+import httpx
 import yaml
 
 from jarvis.brain.agy_runner import AgyCliRunner
@@ -28,6 +31,23 @@ from jarvis.hub.models import ModelProfileInfo
 from jarvis.hub.session_hub import SessionHub
 
 BackendKind = Literal["openai", "gemini", "codex", "agy"]
+
+_OPENROUTER_PREFIX = "openrouter:"
+_OPENROUTER_SLUG_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:@-]+$")
+_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+_CATALOG_TTL_SECONDS = 600.0
+
+
+def normalize_openrouter_slug(raw: str) -> str:
+    """Validate and normalize an OpenRouter model slug (e.g. `google/gemini-3-flash-preview`)."""
+    slug = raw.strip()
+    if slug.startswith(_OPENROUTER_PREFIX):
+        slug = slug[len(_OPENROUTER_PREFIX) :].strip()
+    if not slug or len(slug) > 120 or not _OPENROUTER_SLUG_RE.match(slug):
+        raise ValueError(
+            f"无效的 OpenRouter 模型 ID：{raw!r}（应为 `提供商/模型名`，例如 `openai/gpt-4o-mini` 或 `qwen/qwen2.5-vl-72b-instruct:free`）"
+        )
+    return slug
 
 
 @dataclass(frozen=True)
@@ -61,6 +81,10 @@ class ModelRegistry:
         self._default_profile_id = default_profile_id
         self._state_path = state_path
         self._vlm_cache: dict[str, VLMProvider] = {}
+        self._custom_openrouter_slugs: list[str] = []
+        self._or_catalog_cache: list[dict[str, Any]] | None = None
+        self._or_catalog_fetched_at: float = 0.0
+        self._load_persisted_custom_models()
 
     @classmethod
     def from_settings(cls, settings: JarvisSettings, *, persist_state: bool = True) -> ModelRegistry:
@@ -200,8 +224,159 @@ class ModelRegistry:
             return False, f"未安装 `{cmd or profile.backend}` CLI"
         return True, ""
 
+    def _read_state_json(self) -> dict[str, Any]:
+        if self._state_path is None or not self._state_path.is_file():
+            return {}
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_state_json(self, *, active_model_id: str | None = None) -> None:
+        if self._state_path is None:
+            return
+        state = self._read_state_json()
+        if active_model_id is not None:
+            state["active_model_id"] = active_model_id
+        state["custom_openrouter_models"] = list(self._custom_openrouter_slugs)
+        try:
+            self._state_path.write_text(
+                json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _load_persisted_custom_models(self) -> None:
+        state = self._read_state_json()
+        raw_list = state.get("custom_openrouter_models")
+        if not isinstance(raw_list, list):
+            return
+        for raw in raw_list:
+            if not isinstance(raw, str):
+                continue
+            try:
+                self._add_openrouter_profile_internal(normalize_openrouter_slug(raw), persist=False)
+            except ValueError:
+                continue
+
+    def _add_openrouter_profile_internal(self, slug: str, *, persist: bool) -> ModelProfile:
+        # Reuse existing OpenRouter profile if exact slug is already registered
+        for pid in self._order:
+            p = self._profiles[pid]
+            if p.provider == "openrouter" and p.model == slug:
+                return p
+
+        pid = f"{_OPENROUTER_PREFIX}{slug}"
+        profile = ModelProfile(
+            id=pid,
+            label=f"{slug} (OpenRouter)",
+            provider="openrouter",
+            backend="openai",
+            model=slug,
+            base_url=_OPENROUTER_BASE_URL,
+            api_key_env="OPENROUTER_API_KEY",
+        )
+        self._profiles[pid] = profile
+        # Insert custom OpenRouter profiles right after preset OpenRouter profiles (or at front)
+        insert_at = 0
+        for idx, existing_id in enumerate(self._order):
+            if self._profiles[existing_id].provider == "openrouter":
+                insert_at = idx + 1
+        self._order.insert(insert_at, pid)
+        if slug not in self._custom_openrouter_slugs:
+            self._custom_openrouter_slugs.append(slug)
+        if persist:
+            self._write_state_json()
+        return profile
+
+    def register_custom_openrouter_model(self, raw_slug: str) -> ModelProfileInfo:
+        """Register (or reuse) any OpenRouter model slug dynamically at runtime."""
+        slug = normalize_openrouter_slug(raw_slug)
+        profile = self._add_openrouter_profile_internal(slug, persist=True)
+        avail, reason = self.check_availability(profile)
+        return ModelProfileInfo(
+            id=profile.id,
+            label=profile.label,
+            provider=profile.provider,
+            backend=profile.backend,
+            model=profile.model,
+            available=avail,
+            unavailable_reason=reason,
+        )
+
     def get_profile(self, profile_id: str) -> ModelProfile | None:
-        return self._profiles.get(profile_id)
+        profile = self._profiles.get(profile_id)
+        if profile is not None:
+            return profile
+        if profile_id.startswith(_OPENROUTER_PREFIX):
+            slug = normalize_openrouter_slug(profile_id)
+            return self._add_openrouter_profile_internal(slug, persist=True)
+        return None
+
+    async def search_openrouter_models(
+        self,
+        *,
+        query: str = "",
+        vision_only: bool = True,
+        limit: int = 30,
+        force_refresh: bool = False,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> list[dict[str, Any]]:
+        """Query and cache OpenRouter's live model catalog for manual picking."""
+        now = time.monotonic()
+        if (
+            force_refresh
+            or self._or_catalog_cache is None
+            or (now - self._or_catalog_fetched_at) > _CATALOG_TTL_SECONDS
+        ):
+            api_key = (
+                self.settings.openrouter_api_key.strip()
+                or os.environ.get("OPENROUTER_API_KEY", "").strip()
+                or self.settings.vlm_api_key.strip()
+            )
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            async with httpx.AsyncClient(timeout=15.0, transport=transport) as client:
+                resp = await client.get(f"{_OPENROUTER_BASE_URL}/models", headers=headers)
+                resp.raise_for_status()
+                raw_data = resp.json().get("data", [])
+
+            parsed: list[dict[str, Any]] = []
+            for item in raw_data:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                arch = item.get("architecture") or {}
+                modalities = arch.get("input_modalities") or []
+                modality_str = str(arch.get("modality") or "")
+                supports_vision = (
+                    "image" in [str(m).lower() for m in modalities]
+                    or "image" in modality_str.lower()
+                )
+                pricing = item.get("pricing") or {}
+                parsed.append(
+                    {
+                        "id": str(item["id"]),
+                        "name": str(item.get("name") or item["id"]),
+                        "context_length": int(item.get("context_length") or 0),
+                        "supports_vision": supports_vision,
+                        "prompt_price": str(pricing.get("prompt") or ""),
+                    }
+                )
+            self._or_catalog_cache = parsed
+            self._or_catalog_fetched_at = now
+
+        q = query.strip().lower()
+        results: list[dict[str, Any]] = []
+        for entry in self._or_catalog_cache or []:
+            if vision_only and not entry["supports_vision"]:
+                continue
+            if q and q not in entry["id"].lower() and q not in entry["name"].lower():
+                continue
+            results.append(entry)
+            if len(results) >= max(1, min(100, limit)):
+                break
+        return results
 
     def list_public_info(self) -> list[ModelProfileInfo]:
         items: list[ModelProfileInfo] = []
@@ -222,24 +397,10 @@ class ModelRegistry:
         return items
 
     def load_persisted_model_id(self) -> str:
-        if self._state_path is None or not self._state_path.is_file():
-            return ""
-        try:
-            data = json.loads(self._state_path.read_text(encoding="utf-8"))
-            return str(data.get("active_model_id", "")).strip()
-        except Exception:
-            return ""
+        return str(self._read_state_json().get("active_model_id", "")).strip()
 
     def save_persisted_model_id(self, model_id: str) -> None:
-        if self._state_path is None:
-            return
-        try:
-            self._state_path.write_text(
-                json.dumps({"active_model_id": model_id}, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError:
-            pass
+        self._write_state_json(active_model_id=model_id)
 
     def resolve_initial_model_id(self) -> str:
         """Pick initial active model: persisted choice -> explicit env -> matching available backend -> default."""
@@ -272,13 +433,13 @@ class ModelRegistry:
 
     def get_vlm_provider(self, profile_id: str) -> VLMProvider:
         """Build or return cached VLMProvider for `openai` (OpenRouter/custom) or `gemini` direct."""
-        profile = self._profiles.get(profile_id)
+        profile = self.get_profile(profile_id)
         if profile is None:
             raise ValueError(f"Unknown model profile: {profile_id!r}")
         if profile.backend not in ("openai", "gemini"):
             raise ValueError(f"Profile '{profile_id}' uses CLI backend '{profile.backend}', not VLMProvider")
 
-        cached = self._vlm_cache.get(profile_id)
+        cached = self._vlm_cache.get(profile.id)
         if cached is not None:
             return cached
 
@@ -303,7 +464,7 @@ class ModelRegistry:
                 timeout=self.settings.vlm_timeout_seconds,
             )
 
-        self._vlm_cache[profile_id] = provider
+        self._vlm_cache[profile.id] = provider
         return provider
 
     def create_cli_runner(

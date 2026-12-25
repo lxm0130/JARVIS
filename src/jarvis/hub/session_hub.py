@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from starlette.websockets import WebSocket
@@ -35,6 +35,8 @@ class SessionHub:
         self._available_models: list[ModelProfileInfo] = []
         self._active_model_id: str = ""
         self._on_model_changed: Callable[[str], None] | None = None
+        self._custom_openrouter_resolver: Callable[[str], ModelProfileInfo] | None = None
+        self._openrouter_catalog_search: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None
 
     @property
     def abort_requested(self) -> bool:
@@ -58,20 +60,71 @@ class SessionHub:
         active_model_id: str = "",
         *,
         on_model_changed: Callable[[str], None] | None = None,
+        custom_openrouter_resolver: Callable[[str], ModelProfileInfo] | None = None,
+        openrouter_catalog_search: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
     ) -> None:
         """Configure selectable model profiles exposed to PWA & Android overlay."""
         self._available_models = list(models)
         self._on_model_changed = on_model_changed
+        self._custom_openrouter_resolver = custom_openrouter_resolver
+        self._openrouter_catalog_search = openrouter_catalog_search
         valid_ids = {m.id for m in self._available_models}
         if active_model_id and active_model_id in valid_ids:
             self._active_model_id = active_model_id
         elif self._active_model_id not in valid_ids:
             self._active_model_id = self._available_models[0].id if self._available_models else ""
 
+    def _upsert_model_info(self, info: ModelProfileInfo) -> None:
+        for idx, existing in enumerate(self._available_models):
+            if existing.id == info.id:
+                self._available_models[idx] = info
+                return
+        # Insert right after existing OpenRouter entries when possible
+        insert_at = len(self._available_models)
+        last_or = -1
+        for idx, existing in enumerate(self._available_models):
+            if existing.provider == "openrouter":
+                last_or = idx
+        if last_or >= 0:
+            insert_at = last_or + 1
+        self._available_models.insert(insert_at, info)
+
+    async def select_custom_openrouter_model(self, raw_slug: str) -> ModelProfileInfo:
+        """Dynamically register and switch to ANY OpenRouter model slug (e.g. `google/gemini-3-flash-preview`)."""
+        if self._custom_openrouter_resolver is None:
+            raise ValueError("服务端未启用自定义 OpenRouter 模型注册")
+        info = self._custom_openrouter_resolver(raw_slug)
+        if not info.available:
+            reason = f"（{info.unavailable_reason}）" if info.unavailable_reason else ""
+            raise ValueError(f"模型 [{info.label}] 当前不可用{reason}")
+        self._upsert_model_info(info)
+        return await self.set_active_model(info.id)
+
+    async def search_openrouter_models(
+        self,
+        *,
+        query: str = "",
+        vision_only: bool = True,
+        limit: int = 30,
+        force_refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        if self._openrouter_catalog_search is None:
+            return []
+        return await self._openrouter_catalog_search(
+            query=query,
+            vision_only=vision_only,
+            limit=limit,
+            force_refresh=force_refresh,
+        )
+
     async def set_active_model(self, model_id: str) -> ModelProfileInfo:
         """Switch the active brain model profile and broadcast the change to all connected clients."""
         clean_id = model_id.strip()
         target = next((m for m in self._available_models if m.id == clean_id), None)
+        if target is None and clean_id.startswith("openrouter:") and self._custom_openrouter_resolver is not None:
+            resolved = self._custom_openrouter_resolver(clean_id)
+            self._upsert_model_info(resolved)
+            target = resolved
         if target is None:
             raise ValueError(f"未知模型配置：{clean_id}")
         if not target.available:
@@ -96,6 +149,7 @@ class SessionHub:
                 "data": {
                     "active_model_id": target.id,
                     "model": target.model_dump(),
+                    "available_models": [m.model_dump() for m in self._available_models],
                 },
             }
         )

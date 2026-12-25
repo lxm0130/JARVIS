@@ -106,6 +106,8 @@ def start_hub_agent_worker(
             resolved_registry.list_public_info(),
             resolved_registry.resolve_initial_model_id(),
             on_model_changed=resolved_registry.save_persisted_model_id,
+            custom_openrouter_resolver=resolved_registry.register_custom_openrouter_model,
+            openrouter_catalog_search=resolved_registry.search_openrouter_models,
         )
 
     async def _worker_loop() -> None:
