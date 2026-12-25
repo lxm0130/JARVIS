@@ -9,6 +9,20 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+# Only the phone MCP wrappers accept these non-interactive calls. Mutating
+# navigation is constrained there as well as by the normal SafetyGuard.
+PHONE_TOOLS = ("get_foreground", "get_screen", "wait_for_screen_settle", "keyevent", "start_activity")
+PHONE_RULES = """
+For navigation use start_activity with a package name only, or keyevent HOME or BACK.
+Do not retry a denied operation. Check the resulting foreground after navigation.
+Return the result as plain output; do not call reply_to_user or other tools.
+"""
+
+
+def agy_settings() -> str:
+    return json.dumps({"permissions": {"allow": [f"mcp(jarvis-android/{t})" for t in PHONE_TOOLS]}})
+
+
 MCP = "http://127.0.0.1:8765/mcp"
 
 

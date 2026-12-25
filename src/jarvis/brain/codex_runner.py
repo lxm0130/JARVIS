@@ -76,11 +76,11 @@ class CodexCliRunner:
             str(output_file),
         ]
         if self.phone_token:
-            from jarvis.brain.phone_cli import MCP
+            from jarvis.brain.phone_cli import MCP, PHONE_TOOLS
             argv.extend(["--disable","shell_tool","-c", f'mcp_servers.jarvis-android.url="{MCP}"',
                          "-c",'mcp_servers.jarvis-android.bearer_token_env_var="JARVIS_MCP_AUTH_TOKEN"',
                          "-c","mcp_servers.jarvis-android.required=true"])
-            for tool in ("get_foreground", "get_screen", "wait_for_screen_settle"):
+            for tool in PHONE_TOOLS:
                 argv.extend(["-c", f'mcp_servers.jarvis-android.tools.{tool}.approval_mode="approve"'])
         if self.model and self.model != "default":
             argv.extend(["--model", self.model])
@@ -115,10 +115,10 @@ class CodexCliRunner:
             argv = self.build_argv(binary, out_file)
             options = {}
             if self.phone_token:
-                from jarvis.brain.phone_cli import cli_env
+                from jarvis.brain.phone_cli import PHONE_RULES, cli_env
+                prompt += PHONE_RULES
                 options = {"cwd":tmp_dir, "env":dict(cli_env("codex"), JARVIS_MCP_AUTH_TOKEN=self.phone_token)}
             proc = await asyncio.create_subprocess_exec(
-
                 *argv,
                 **options,
                 stdin=asyncio.subprocess.PIPE,
@@ -165,7 +165,7 @@ class CodexCliRunner:
                 stdout_text = stdout_b.decode("utf-8", errors="replace").strip()
                 stderr_text = stderr_b.decode("utf-8", errors="replace").strip()
 
-                if self.phone_token and (proc.returncode != 0 or "MCP tool call cancelled" in stderr_text):
+                if self.phone_token and (proc.returncode != 0 or "MCP tool call cancelled" in stderr_text or " (failed)" in stderr_text):
                     msg = "Codex 执行失败或工具需要交互审批，未确认完成。"
                     if self.hub:
                         await self.hub.post_assistant_reply(msg, kind="alert")
@@ -187,6 +187,11 @@ class CodexCliRunner:
                     if self.hub is not None
                     else 0
                 )
+                if self.phone_token and not (last_msg or stdout_text) and after_reply_count == before_reply_count:
+                    msg = "Codex 未返回执行结果，无法确认任务已完成。"
+                    if self.hub:
+                        await self.hub.post_assistant_reply(msg, kind="alert")
+                    return CodexRunResult(ok=False, output=msg, stopped_reason="empty_output")
                 final_text = last_msg or stdout_text or "已完成指令。"
                 if self.hub is not None and after_reply_count == before_reply_count:
                     await self.hub.post_assistant_reply(final_text[:1500], kind="reply")

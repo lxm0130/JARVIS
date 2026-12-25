@@ -60,3 +60,50 @@ async def test_cli_only_local_with_bearer(monkeypatch):
                 assert r.json() == {"codex": "ready", "agy": "login"}
             else:
                 assert r.status_code == 401
+
+
+async def test_navigation_guard(monkeypatch):
+    from jarvis.config import JarvisSettings
+    from jarvis.mcp_server.server import _phone_navigation, create_mcp_server
+
+    _, svc = create_mcp_server(JarvisSettings(driver="mock", phone_keys=True))
+    for action, value in [
+        ("keyevent", "ENTER"),
+        ("start_activity", "https://example.com"),
+        ("start_activity", "com.example/.Internal"),
+    ]:
+        assert not (await _phone_navigation(svc, action, value, ""))["ok"]
+    assert (await _phone_navigation(svc, "start_activity", "com.android.settings", ""))["ok"]
+    decisions = iter([False, True])
+
+    async def approve(**kwargs):
+        assert kwargs["args"] == {"code": "HOME"}
+        assert kwargs["approval_id"].startswith("appr_")
+        return next(decisions)
+
+    monkeypatch.setattr(svc.hub, "request_approval", approve)
+    assert not (await _phone_navigation(svc, "keyevent", "HOME", "Confirm payment"))["ok"]
+    assert (await _phone_navigation(svc, "keyevent", "HOME", "Confirm payment"))["ok"]
+    await svc.hub.request_abort()
+    assert not (await _phone_navigation(svc, "keyevent", "HOME", ""))["ok"]
+
+
+async def test_agy_empty_or_permission_denied_is_not_success(monkeypatch):
+    import asyncio
+    import sys
+
+    from jarvis.brain.agy_runner import AgyCliRunner
+
+    hub = SessionHub()
+    runner = AgyCliRunner(command=sys.executable, hub=hub)
+    real_exec = asyncio.create_subprocess_exec
+    for code in ("pass", "import sys;print('auto-denied',file=sys.stderr);print('OK')"):
+
+        async def fake(*args, snippet=code, **kwargs):
+            return await real_exec(sys.executable, "-c", snippet, **kwargs)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake)
+        result = await runner.run("test")
+        assert not result.ok
+        assert result.stopped_reason == "unconfirmed"
+    assert not any(m.kind == "reply" for m in hub.snapshot().messages)

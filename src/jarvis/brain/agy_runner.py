@@ -92,9 +92,10 @@ class AgyCliRunner:
         options = {}
         config = None
         if self.phone_token:
-            from jarvis.brain.phone_cli import agy_config, cli_env
+            from jarvis.brain.phone_cli import PHONE_RULES, agy_config, agy_settings, cli_env
             env = cli_env("agy")
-            argv.append("--sandbox")
+            argv.extend(["--sandbox", "--settings", agy_settings()])
+            prompt += PHONE_RULES
             options = {"env":env, "cwd":env["HOME"], "stdin":asyncio.subprocess.DEVNULL}
             config = agy_config(env, self.phone_token)
         if self.model and self.model != "default":
@@ -152,6 +153,11 @@ class AgyCliRunner:
                 if self.hub is not None
                 else 0
             )
+            if "auto-denied" in stderr_text or (not stdout_text and after_reply_count == before_reply_count):
+                msg = "Agy 工具权限被拒绝，未确认完成。" if "auto-denied" in stderr_text else "Agy 未返回执行结果，无法确认任务已完成。"
+                if self.hub:
+                    await self.hub.post_assistant_reply(msg, kind="alert")
+                return AgyRunResult(ok=False, output=msg, stopped_reason="unconfirmed")
             final_text = stdout_text or "已完成指令。"
             if self.hub is not None and after_reply_count == before_reply_count:
                 await self.hub.post_assistant_reply(final_text[:1500], kind="reply")

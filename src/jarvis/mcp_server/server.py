@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import threading
 from typing import Any, Literal
@@ -316,6 +317,31 @@ def create_driver_from_settings(settings: JarvisSettings) -> DeviceDriver:
     raise ValueError(f"Unsupported driver: {settings.driver}")
 
 
+async def _phone_navigation(service: AtomicControlService, action: str, value: str, intent: str) -> dict[str, Any]:
+    """Limit non-interactive CLI navigation; never trust caller-provided approval tokens."""
+    if action == "keyevent" and value in {"HOME", "BACK"}:
+        execute = service.keyevent
+        params = {"code": value}
+    elif action == "start_activity" and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+", value):
+        execute = service.start_activity
+        params = {"component_or_uri": value}
+    else:
+        return {"ok": False, "status": "blocked", "message": "Only package launches and HOME/BACK are allowed here."}
+    if service.hub.abort_requested:
+        return {"ok": False, "status": "blocked", "message": "Stopped"}
+    result = await execute(value, intent_summary=intent)
+    if result.get("status") == "confirmation_required" and result.get("approval_id"):
+        token = result["approval_id"]
+        approved = await service.hub.request_approval(
+            action=action, args=params, reason=result.get("risk_reason") or action,
+            approval_id=token, timeout_seconds=40,
+        )
+        if not approved or service.hub.abort_requested:
+            return {"ok": False, "status": "blocked", "message": "Navigation not approved"}
+        return await execute(value, intent_summary=intent, approval_id=token)
+    return result
+
+
 def create_mcp_server(
     settings: JarvisSettings | None = None,
     driver: DeviceDriver | None = None,
@@ -414,6 +440,8 @@ def create_mcp_server(
         approval_id: str | None = None,
     ) -> dict[str, Any]:
         """Dispatch a whitelisted Android keyevent (e.g. HOME, BACK, ENTER, DEL, APP_SWITCH, PASTE)."""
+        if cfg.phone_keys:
+            return await _phone_navigation(service, "keyevent", code, intent_summary)
         return await service.keyevent(
             code=code,
             intent_summary=intent_summary,
@@ -427,6 +455,8 @@ def create_mcp_server(
         approval_id: str | None = None,
     ) -> dict[str, Any]:
         """Launch an Android package name, explicit component (`pkg/.Activity`), or DeepLink URI."""
+        if cfg.phone_keys:
+            return await _phone_navigation(service, "start_activity", component_or_uri, intent_summary)
         return await service.start_activity(
             component_or_uri=component_or_uri,
             intent_summary=intent_summary,
