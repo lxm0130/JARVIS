@@ -72,6 +72,11 @@ async def dispatch_hub_message(
         return
 
     if profile.backend in ("codex", "agy"):
+        if settings.phone_keys:
+            from jarvis.brain.phone_cli import login_state
+            if await login_state(profile.backend) != "ready":
+                await hub.post_assistant_reply("请在胶囊「模型 → CLI 账号」中完成登录。", kind="alert")
+                return
         runner = registry.create_cli_runner(profile.id, hub=hub)
         await runner.run(text, model_label=profile.label)
         return

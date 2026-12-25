@@ -50,11 +50,13 @@ class AgyCliRunner:
     def __init__(
         self,
         command: str = "agy",
+        phone_token: str = "",
         *,
         model: str | None = None,
         timeout_seconds: float = 180.0,
         hub: SessionHub | None = None,
     ) -> None:
+        self.phone_token = phone_token
         self.command = command
         self.model = model
         self.timeout_seconds = timeout_seconds
@@ -87,17 +89,22 @@ class AgyCliRunner:
         )
 
         argv = [binary]
+        options = {}
+        config = None
+        if self.phone_token:
+            from jarvis.brain.phone_cli import agy_config, cli_env
+            env = cli_env("agy")
+            argv.append("--sandbox")
+            options = {"env":env, "cwd":env["HOME"], "stdin":asyncio.subprocess.DEVNULL}
+            config = agy_config(env, self.phone_token)
         if self.model and self.model != "default":
             argv.extend(["--model", self.model])
         argv.extend(["-p", prompt])
 
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
         try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, **options, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
             comm_task = asyncio.create_task(proc.communicate())
             elapsed = 0.0
             poll_step = 0.25
@@ -134,7 +141,7 @@ class AgyCliRunner:
 
             if proc.returncode != 0:
                 err = stderr_text or stdout_text
-                msg = _format_agy_error(err, proc.returncode or 1)
+                msg = "Agy 运行失败，请检查登录和沙箱兼容性。" if self.phone_token else _format_agy_error(err, proc.returncode or 1)
                 if self.hub is not None:
                     await self.hub.post_assistant_reply(msg, kind="alert")
                 return AgyRunResult(ok=False, output=msg, stopped_reason="agy_error")
@@ -150,5 +157,7 @@ class AgyCliRunner:
                 await self.hub.post_assistant_reply(final_text[:1500], kind="reply")
             return AgyRunResult(ok=True, output=final_text, stopped_reason="done")
         finally:
+            if config:
+                config.unlink(missing_ok=True)
             if self.hub is not None:
                 await self.hub.set_running_goal(None)

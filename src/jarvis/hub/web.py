@@ -100,10 +100,27 @@ def build_hub_app(
             }
         )
 
-    async def phone_provider(request: Request) -> JSONResponse:
-        if (not phone_registry or not auth_token or not request.client
+    from jarvis.brain.phone_cli import GoogleLogin, login_state
+
+    google = GoogleLogin()
+
+    def phone_denied(request: Request) -> bool:
+        return (not phone_registry or not auth_token or not request.client
                 or request.client.host != "127.0.0.1"
-                or not _token_valid(request.headers.get("authorization", ""), "Bearer " + auth_token)):
+                or not _token_valid(request.headers.get("authorization", ""), "Bearer " + auth_token))
+
+    async def phone_cli(request: Request) -> JSONResponse:
+        if phone_denied(request):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        if request.method == "POST":
+            url = await google.start()
+            return JSONResponse({"url":url}, status_code=200 if url else 409,
+                                headers={"Cache-Control":"no-store"})
+        return JSONResponse({k:await login_state(k) for k in ("codex","agy")},
+                            headers={"Cache-Control":"no-store"})
+
+    async def phone_provider(request: Request) -> JSONResponse:
+        if phone_denied(request):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         try:
             body = await request.json()
@@ -263,6 +280,7 @@ def build_hub_app(
         Route("/manifest.json", manifest, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
         Route("/api/snapshot", get_snapshot, methods=["GET"]),
+        Route("/api/phone/cli", phone_cli, methods=["GET", "POST"]),
         Route("/api/phone/provider", phone_provider, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
         Route("/api/model", post_select_model, methods=["POST"]),

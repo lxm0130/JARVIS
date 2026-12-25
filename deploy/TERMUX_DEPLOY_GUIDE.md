@@ -87,3 +87,28 @@ bash deploy/termux.sh boot-off   # 仅撤销本工具的自启钩子
 ## OpenRouter 目录（胶囊 0.3.0+）
 
 模型 → OpenRouter → 浏览全部 OpenRouter 模型。默认仅视觉，关掉开关可看非视觉模型。支持按厂商、名称或 ID 搜索，刷新会绕过缓存。选择后点「保存并使用」，密钥只需首次填写。重复添加可保留多个常用 ID；目录不代表账号实际权限。远程模式需服务器已有密钥，点目录条目直接切换。
+
+## Termux CLI 账号（胶囊 0.4.0+）
+
+本功能可选，不改变 VPS 或云端 API 模式。手机需已安装本项目，ARM64 原生 Termux：
+
+~~~bash
+cd ~/JARVIS
+bash deploy/termux.sh cli-install
+bash deploy/termux.sh restart
+~~~
+
+Codex 使用 Termux 的 codex 包。Agy 使用 Google 官方 Android ARM64 1.6.4，按发布清单校验 SHA-512 后安装在 ~/.local/state/jarvis/bin/agy。未安装 CLI 时仍可用 API 模型。升级已有部署时先同步 Python 代码和 deploy/ 脚本，再重启服务。
+
+1. 在应用「连接」中选择本机，使用 JARVIS_MCP_AUTH_TOKEN 测试并保存。令牌只在手机上查看，不要分享。打开「模型 → CLI 账号」，刷新登录状态。下方通用模型列表的可用性只代表 CLI 已安装，不代表已登录。
+2. **Codex**：已有 ChatGPT 登录时直接点「使用」。如未登录，点击「打开 Termux」，运行 codex login --device-auth，在官方页面完成授权后返回刷新。普通 codex login 在测试机上报 Android context 初始化失败。不在 Hub 转发设备码或读取 CLI 凭证。
+3. **Antigravity**：点击「Google 登录」，在系统浏览器确认 Google 账号，等待本机回调，再返回应用刷新并点「使用」。链接会过期，超时后重新登录。账号状态由 agy login --status 判断，无法从 Android 直接共用 VPS 登录。
+4. 若浏览器回调不可达，在 Termux 使用下列备用命令，仅在官方 CLI 内完成授权，勿向他人发送授权码：
+
+~~~bash
+root="$HOME/.local/state/jarvis"
+mkdir -p "$root/agy-home"
+HOME="$root/agy-home" "$root/bin/agy" login --no-browser
+~~~
+
+CLI 模式仍依赖网络和对应账号的可用额度。Codex 使用临时只读工作目录，在本次运行中关闭 shell_tool，仅对读取前台、截图、等待画面稳定三项 MCP 工具配置非交互读取；需要额外交互批准的工具仍可能被拒绝。遇到审批取消，先确认手机实际状态，不要反复执行。Agy 使用独立 HOME 与 --sandbox，运行任务时临时写入私有 MCP 连接配置，正常退出时删除。切勿分享该目录。登录成功并不保证所有模型、工具或付费权限可用。

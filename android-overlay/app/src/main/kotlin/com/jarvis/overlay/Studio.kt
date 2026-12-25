@@ -134,6 +134,9 @@ internal fun Studio(base:String,token:String,connect:()->Unit) {
         OutlinedButton(onClick={catalog=true},enabled=!busy){Text("从 OpenRouter 目录切换")}
     }
     if(base==PHONE && token.isNotBlank()) {
+        CliAccounts(token,busy) { id ->
+            scope.launch { perform("model", JSONObject().put("model_id",id)) }
+        }
         Column(Modifier.fillMaxWidth().background(panel,RoundedCornerShape(24.dp)).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("添加模型",fontWeight=FontWeight.Bold)
@@ -256,5 +259,85 @@ private fun RouterCatalog(base:String, token:String, close:()->Unit, choose:(Str
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun CliAccounts(token:String, switching:Boolean, select:(String)->Unit) {
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val scope=rememberCoroutineScope()
+    var state by remember { mutableStateOf<JSONObject?>(null) }
+    var info by remember { mutableStateOf("") }
+    var working by remember { mutableStateOf(false) }
+    var polling by remember { mutableStateOf(false) }
+    suspend fun refresh() {
+        working=true
+        try {
+            state=request(PHONE,token,"phone/cli")
+            info=""
+        } catch(e:Exception) {
+            if(e is CancellationException) throw e
+            info="无法读取账号，请检查本机连接或更新服务"
+        } finally { working=false }
+    }
+    LaunchedEffect(token) { refresh() }
+    LaunchedEffect(polling) {
+        if(polling) {
+            for(i in 1..40) {
+                delay(3000)
+                if(!working) refresh()
+                if(state?.optString("agy")=="ready") break
+            }
+            polling=false
+        }
+    }
+    Column(Modifier.fillMaxWidth().background(panel,RoundedCornerShape(24.dp)).padding(16.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("CLI 账号",Modifier.weight(1f),fontWeight=FontWeight.Bold)
+            TextButton(onClick={scope.launch {refresh()}},enabled=!working){Text(if(working)"查询中…" else "刷新")}
+        }
+        listOf("codex" to "Codex","agy" to "Antigravity").forEach { (kind,label) ->
+            val status=state?.optString(kind)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(label)
+                    Text(when(status) {
+                        "ready" -> "已登录"
+                        "login" -> "未登录"
+                        "missing" -> "未安装"
+                        else -> "状态未知"
+                    },color=mist,fontSize=12.sp)
+                }
+                when(status) {
+                    "ready" -> TextButton(enabled=!switching && !working,onClick={select(kind+"-default")}) {Text("使用")}
+                    "login" -> TextButton(enabled=!working && !polling,onClick={
+                        if(kind=="codex") {
+                            info="在 Termux 执行 codex login --device-auth，按提示授权后回来刷新。"
+                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_MAIN)
+                                .setClassName("com.termux","com.termux.app.TermuxActivity")) }
+                        } else scope.launch {
+                            working=true
+                            try {
+                                val uri=android.net.Uri.parse(request(PHONE,token,"phone/cli",JSONObject()).getString("url"))
+                                check(uri.scheme=="https" && uri.authority=="accounts.google.com" &&
+                                    uri.path in listOf("/o/oauth2/auth","/o/oauth2/v2/auth"))
+                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,uri))
+                                polling=true
+                            } catch(e:Exception) {
+                                if(e is CancellationException) throw e
+                                info="无法打开 Google 授权，请刷新状态或在 Termux 中登录。"
+                            } finally {working=false}
+                        }
+                    }) {Text(if(kind=="codex") "打开 Termux" else "Google 登录")}
+                }
+            }
+            if(kind=="codex" && status=="login")
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text("codex login --device-auth",color=peach,fontSize=13.sp)
+                }
+        }
+        if(polling) Text("请在浏览器完成 Google 授权，再回到这里。",color=peach,fontSize=12.sp)
+        if(info.isNotEmpty()) Text(info,color=peach,fontSize=12.sp)
     }
 }

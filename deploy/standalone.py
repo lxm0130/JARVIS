@@ -41,6 +41,7 @@ def environment():
     if len(set(tokens)) != 2 or min(map(len, tokens)) < 32:
         raise SystemExit("Configure two distinct tokens (32+ characters) in the phone .env")
     env.update({k: v for k, v in cfg.items() if k.startswith("JARVIS_") and v})
+    env["PATH"] = str(STATE / "bin") + os.pathsep + env["PATH"]
     env.update(
         JARVIS_DAEMON_BASE_URL=f"http://{HOST}:9009",
         JARVIS_HUB_ENABLED="true",

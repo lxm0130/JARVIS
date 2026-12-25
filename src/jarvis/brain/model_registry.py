@@ -541,6 +541,7 @@ class ModelRegistry:
                 command=cmd or self.settings.codex_command,
                 model=profile.model,
                 timeout_seconds=self.settings.codex_timeout_seconds,
+                phone_token=self.settings.mcp_auth_token if self.settings.phone_keys else "",
                 hub=hub,
             )
         if profile.backend == "agy":
@@ -548,6 +549,7 @@ class ModelRegistry:
                 command=cmd or self.settings.agy_command,
                 model=profile.model,
                 timeout_seconds=self.settings.agy_timeout_seconds,
+                phone_token=self.settings.mcp_auth_token if self.settings.phone_keys else "",
                 hub=hub,
             )
         raise ValueError(f"Profile '{profile_id}' is not a CLI backend (backend={profile.backend})")

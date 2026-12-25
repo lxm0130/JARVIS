@@ -45,12 +45,14 @@ class CodexCliRunner:
     def __init__(
         self,
         command: str = "codex",
+        phone_token: str = "",
         *,
         model: str | None = None,
         sandbox: str = "read-only",
         timeout_seconds: float = 180.0,
         hub: SessionHub | None = None,
     ) -> None:
+        self.phone_token = phone_token
         self.command = command
         self.model = model
         self.sandbox = sandbox
@@ -73,6 +75,13 @@ class CodexCliRunner:
             "-o",
             str(output_file),
         ]
+        if self.phone_token:
+            from jarvis.brain.phone_cli import MCP
+            argv.extend(["--disable","shell_tool","-c", f'mcp_servers.jarvis-android.url="{MCP}"',
+                         "-c",'mcp_servers.jarvis-android.bearer_token_env_var="JARVIS_MCP_AUTH_TOKEN"',
+                         "-c","mcp_servers.jarvis-android.required=true"])
+            for tool in ("get_foreground", "get_screen", "wait_for_screen_settle"):
+                argv.extend(["-c", f'mcp_servers.jarvis-android.tools.{tool}.approval_mode="approve"'])
         if self.model and self.model != "default":
             argv.extend(["--model", self.model])
         # Read prompt from stdin ("-") so multiline / CJK prompts never hit shell arg limits
@@ -104,8 +113,14 @@ class CodexCliRunner:
         with tempfile.TemporaryDirectory(prefix="jarvis_codex_") as tmp_dir:
             out_file = Path(tmp_dir) / "last_message.txt"
             argv = self.build_argv(binary, out_file)
+            options = {}
+            if self.phone_token:
+                from jarvis.brain.phone_cli import cli_env
+                options = {"cwd":tmp_dir, "env":dict(cli_env("codex"), JARVIS_MCP_AUTH_TOKEN=self.phone_token)}
             proc = await asyncio.create_subprocess_exec(
+
                 *argv,
+                **options,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -150,6 +165,11 @@ class CodexCliRunner:
                 stdout_text = stdout_b.decode("utf-8", errors="replace").strip()
                 stderr_text = stderr_b.decode("utf-8", errors="replace").strip()
 
+                if self.phone_token and (proc.returncode != 0 or "MCP tool call cancelled" in stderr_text):
+                    msg = "Codex 执行失败或工具需要交互审批，未确认完成。"
+                    if self.hub:
+                        await self.hub.post_assistant_reply(msg, kind="alert")
+                    return CodexRunResult(ok=False, output=msg, stopped_reason="codex_error")
                 if proc.returncode != 0:
                     err = stderr_text or stdout_text
                     msg = _format_codex_error(err, proc.returncode or 1)
