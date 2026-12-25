@@ -156,8 +156,9 @@ class JarvisHubClient(
     fun stop() {
         closed = true
         mainHandler.removeCallbacks(reconnectRunnable)
-        webSocket?.close(1000, "Overlay stopped")
+        val old = webSocket
         webSocket = null
+        old?.close(1000, "Overlay stopped")
         httpClient.dispatcher.executorService.shutdown()
     }
 
@@ -187,6 +188,10 @@ class JarvisHubClient(
 
     private fun openWebSocket() {
         if (closed || baseUrl.isBlank()) return
+        val prev = webSocket
+        webSocket = null
+        prev?.cancel()
+
         val reqBuilder = Request.Builder().url(buildWsUrl())
         if (token.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer $token")
@@ -195,20 +200,25 @@ class JarvisHubClient(
             reqBuilder.build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (closed || this@JarvisHubClient.webSocket !== webSocket) return
                     emit(HubEvent.Connected)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (closed || this@JarvisHubClient.webSocket !== webSocket) return
                     HubJsonParser.parseEvent(text)?.let { emit(it) }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(1000, null)
-                    emit(HubEvent.Disconnected(if (code == 4401) "令牌错误" else "连接关闭"))
+                    if (closed || this@JarvisHubClient.webSocket !== webSocket) return
+                    val msg = if (code == 4401) "令牌错误(4401)" else "连接关闭($code)"
+                    emit(HubEvent.Disconnected(msg))
                     if (code != 4401) scheduleReconnect()
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (closed || this@JarvisHubClient.webSocket !== webSocket) return
                     val code = response?.code
                     val msg = if (code == 401) "令牌未验证(401)" else (t.message ?: "重连中...")
                     emit(HubEvent.Disconnected(msg))

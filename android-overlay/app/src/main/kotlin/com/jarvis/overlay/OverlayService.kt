@@ -120,7 +120,6 @@ class OverlayService : Service() {
         ttsEnabled = cfg.ttsEnabled
         initTts()
         initOverlayViews()
-        connectHub(cfg)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -130,11 +129,12 @@ class OverlayService : Service() {
                 return START_NOT_STICKY
             }
 
-            ACTION_START -> {
+            ACTION_START, null -> {
                 val cfg = OverlayPrefs.load(this)
                 ttsEnabled = cfg.ttsEnabled
                 updateTtsButton()
                 hubClient?.stop()
+                hubClient = null
                 connectHub(cfg)
             }
         }
@@ -177,9 +177,13 @@ class OverlayService : Service() {
             return
         }
         updateConnectionUi(false, "连接中...")
-        hubClient = JarvisHubClient(cfg.baseUrl, cfg.token) { event ->
+        lateinit var client: JarvisHubClient
+        client = JarvisHubClient(cfg.baseUrl, cfg.token) { event ->
+            if (hubClient !== client) return@JarvisHubClient
             handleHubEvent(event)
-        }.also { it.start() }
+        }
+        hubClient = client
+        client.start()
     }
 
     private fun handleHubEvent(event: HubEvent) {
