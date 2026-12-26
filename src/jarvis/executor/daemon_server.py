@@ -143,6 +143,7 @@ def build_daemon_app(
                 ops_idle.set()
 
     async def _apply_vision_config(new_cfg: VisionEngineConfig) -> dict[str, Any]:
+        nonlocal base_settings
         async with reconfig_lock:
             try:
                 await asyncio.wait_for(ops_idle.wait(), timeout=5.0)
@@ -151,10 +152,9 @@ def build_daemon_app(
 
             drv = active_driver[0]
             if isinstance(drv, MobileVisionDriver):
-                status = await drv.apply_vision_config(new_cfg)
-                if vision_store is not None:
-                    vision_store.save(new_cfg)
-                return status
+                return await drv.apply_vision_config(
+                    new_cfg, persist=vision_store.save if vision_store is not None else None
+                )
 
             if isinstance(drv, AdbRootDriver) and isinstance(drv.executor, LocalRootExecutor):
                 updated_settings = new_cfg.apply_to_settings(base_settings)
@@ -163,12 +163,16 @@ def build_daemon_app(
                     try:
                         drv.screen_max_dim = new_cfg.screen_max_dim
                         drv.screen_quality = new_cfg.screen_quality
+                        status = _driver_vision_status(drv, updated_settings)
                         if vision_store is not None:
                             vision_store.save(new_cfg)
                     except Exception:
                         drv.screen_max_dim, drv.screen_quality = prev_dim, prev_q
                         raise
-                    return _driver_vision_status(drv, updated_settings)
+                    # Snapshot drivers only carry size/quality. GET and stop also
+                    # need the last committed stream and filtering preferences.
+                    base_settings = updated_settings
+                    return status
 
                 # Hot-upgrade AdbRootDriver(snapshot) -> MobileVisionDriver(hybrid/stream)
                 candidate = MobileVisionDriver(
@@ -181,14 +185,15 @@ def build_daemon_app(
                 )
                 try:
                     await candidate.start()
+                    status = candidate.vision_status()
+                    await drv.stop()
                     if vision_store is not None:
                         vision_store.save(new_cfg)
                 except Exception:
                     await candidate.stop()
                     raise
-                await drv.stop()
                 active_driver[0] = candidate
-                return candidate.vision_status()
+                return status
 
             raise RuntimeError("Current driver does not support on-device vision reconfiguration")
 

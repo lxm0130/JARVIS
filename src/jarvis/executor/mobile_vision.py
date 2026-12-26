@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
@@ -151,8 +151,9 @@ class MobileVisionDriver(AdbRootDriver):
         new_cfg: VisionEngineConfig,
         *,
         wait_timeout: float = 5.0,
+        persist: Callable[[VisionEngineConfig], None] | None = None,
     ) -> dict[str, Any]:
-        """Wait for in-flight vision requests, hot-apply new config, and rollback on failure."""
+        """Commit the new buffer and optional persistent settings as one transaction."""
         try:
             await asyncio.wait_for(self._idle_requests_event.wait(), timeout=wait_timeout)
         except asyncio.TimeoutError as exc:
@@ -199,6 +200,10 @@ class MobileVisionDriver(AdbRootDriver):
                     else None
                 )
                 self.frame_buffer = self._build_buffer(provider=existing_custom)
+                status = self.vision_status()
+                # Keep the old buffer until the atomic file replacement also succeeds.
+                if persist is not None:
+                    persist(new_cfg)
             except Exception:
                 (
                     self._settings,
@@ -213,7 +218,7 @@ class MobileVisionDriver(AdbRootDriver):
                     self.frame_buffer,
                 ) = prev_state
                 raise
-        return self.vision_status()
+        return status
 
     def vision_status(self) -> dict[str, Any]:
         buf = self.frame_buffer

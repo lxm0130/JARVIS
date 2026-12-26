@@ -187,6 +187,78 @@ async def test_hub_to_daemon_vision_config_hot_reload_stop_reset_and_readonly(
             assert (await remote_client.post("/api/vision/reset")).status_code == 403
 
 
+@pytest.mark.parametrize("operation", ["config", "reset"])
+async def test_mobile_vision_save_failure_keeps_running_and_stored_config(
+    tmp_path, monkeypatch, operation
+) -> None:
+    settings = JarvisSettings(_env_file=None, vision_mode="hybrid", stream_max_fps=22)
+    driver = MobileVisionDriver(LocalRootExecutor(), settings)
+    original = driver.current_vision_config()
+    original_buffer = driver.frame_buffer
+    store = PhoneVisionStore(tmp_path / ".phone-vision.json")
+    store.save(original)
+    app = build_daemon_app(driver, vision_settings=settings, vision_store=store)
+    change = (
+        RECOMMENDED_VISION_DEFAULTS
+        if operation == "reset"
+        else VisionEngineConfig(mode="snapshot", screen_max_dim=960, idle_seconds=28)
+    )
+    path = f"/v1/vision/{operation}"
+    payload = None if operation == "reset" else change.model_dump()
+
+    def fail_save(config: VisionEngineConfig) -> None:
+        assert config == change
+        raise OSError("simulated storage failure")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+    ) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "save", fail_save)
+            failed = await client.post(path, json=payload)
+            assert failed.status_code == 409
+            assert "simulated storage failure" in failed.json()["error"]
+        assert store.load() == original
+        assert driver.current_vision_config() == original
+        assert driver.frame_buffer is original_buffer
+        assert (await client.get("/v1/vision")).json()["config"] == original.model_dump()
+
+        retry = await client.post(path, json=payload)
+        assert retry.status_code == 200
+        assert (await client.get("/v1/vision")).json()["config"] == change.model_dump()
+        assert store.load() == change
+
+
+async def test_snapshot_settings_survive_refresh_and_stop(tmp_path) -> None:
+    store = PhoneVisionStore(tmp_path / ".phone-vision.json")
+    app = build_daemon_app(
+        AdbRootDriver(LocalRootExecutor()),
+        vision_settings=JarvisSettings(_env_file=None, vision_mode="snapshot"),
+        vision_store=store,
+    )
+    config = VisionEngineConfig(
+        mode="snapshot",
+        stream_max_fps=23,
+        screen_max_dim=960,
+        screen_quality=70,
+        keyframe_filter=False,
+        keyframe_diff=6,
+        idle_seconds=28,
+        burst_seconds=4.5,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+    ) as client:
+        saved = await client.post("/v1/vision/config", json=config.model_dump())
+        assert saved.status_code == 200
+        assert saved.json()["config"] == config.model_dump()
+        assert store.load() == config
+        for response in (await client.get("/v1/vision"), await client.post("/v1/vision/stop")):
+            assert response.status_code == 200
+            assert response.json()["config"] == config.model_dump()
+            assert response.json()["keyframe_filter"] is False
+
+
 async def test_mobile_vision_config_rollback_and_11_mcp_tools_invariant(monkeypatch) -> None:
     monkeypatch.setattr("jarvis.executor.mobile_vision.shutil.which", lambda _: "/usr/bin/ffmpeg")
 
