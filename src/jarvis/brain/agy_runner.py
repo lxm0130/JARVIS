@@ -77,11 +77,6 @@ class AgyCliRunner:
                 await self.hub.post_assistant_reply(msg, kind="alert")
             return AgyRunResult(ok=False, output=msg, stopped_reason="agy_not_found")
 
-        prompt = _AGY_PROMPT_TEMPLATE.format(goal=goal.strip())
-        if self.hub is not None:
-            await self.hub.set_running_goal(goal)
-            await self.hub.post_assistant_reply(f"正在使用 [{model_label}] 处理：{goal}", kind="step")
-
         before_reply_count = (
             len([m for m in self.hub.snapshot().messages if m.role == "assistant" and m.kind == "reply"])
             if self.hub is not None
@@ -92,17 +87,24 @@ class AgyCliRunner:
         options = {}
         config = None
         if self.phone_token:
-            from jarvis.brain.phone_cli import PHONE_RULES, agy_config, agy_settings, cli_env
+            from jarvis.brain.phone_cli import agy_config, agy_settings, cli_env, phone_prompt
+
+            interactive = self.hub is not None
             env = cli_env("agy")
-            argv.extend(["--sandbox", "--settings", agy_settings()])
-            prompt += PHONE_RULES
+            argv.extend(["--sandbox", "--settings", agy_settings(interactive=interactive)])
+            prompt = phone_prompt(goal, interactive=interactive)
             options = {"env":env, "cwd":env["HOME"], "stdin":asyncio.subprocess.DEVNULL}
             config = agy_config(env, self.phone_token)
+        else:
+            prompt = _AGY_PROMPT_TEMPLATE.format(goal=goal.strip())
         if self.model and self.model != "default":
             argv.extend(["--model", self.model])
         argv.extend(["-p", prompt])
 
         try:
+            if self.hub is not None:
+                await self.hub.set_running_goal(goal)
+                await self.hub.post_assistant_reply(f"正在使用 [{model_label}] 处理：{goal}", kind="step")
             proc = await asyncio.create_subprocess_exec(
                 *argv, **options, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
@@ -112,7 +114,6 @@ class AgyCliRunner:
 
             while not comm_task.done():
                 if self.hub is not None and self.hub.abort_requested:
-                    self.hub.clear_abort()
                     proc.terminate()
                     try:
                         await asyncio.wait_for(comm_task, timeout=3.0)
@@ -163,7 +164,9 @@ class AgyCliRunner:
                 await self.hub.post_assistant_reply(final_text[:1500], kind="reply")
             return AgyRunResult(ok=True, output=final_text, stopped_reason="done")
         finally:
-            if config:
-                config.unlink(missing_ok=True)
-            if self.hub is not None:
-                await self.hub.set_running_goal(None)
+            try:
+                if self.hub is not None:
+                    await self.hub.set_running_goal(None)
+            finally:
+                if config:
+                    config.unlink(missing_ok=True)

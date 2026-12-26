@@ -90,7 +90,7 @@ class OverlayService : Service() {
     private var runningGoal: String? = null
 
     private val renderedMsgIds = HashSet<String>()
-    private val pendingApprovals = LinkedHashMap<String, ApprovalItem>()
+    private val approvals = ApprovalQueue()
     private var availableModels: List<ModelProfileInfo> = emptyList()
     private var activeModelId: String = ""
     private var isModelPickerOpen: Boolean = false
@@ -172,6 +172,9 @@ class OverlayService : Service() {
     }
 
     private fun connectHub(cfg: OverlayConfig) {
+        isConnected = false
+        approvals.disconnect()
+        renderApprovals()
         if (cfg.baseUrl.isBlank()) {
             updateConnectionUi(false, "未配置地址")
             return
@@ -195,6 +198,8 @@ class OverlayService : Service() {
 
             is HubEvent.Disconnected -> {
                 isConnected = false
+                approvals.disconnect()
+                renderApprovals()
                 updateConnectionUi(false, event.reason)
             }
 
@@ -207,11 +212,10 @@ class OverlayService : Service() {
                 messagesContainer.removeAllViews()
                 renderedMsgIds.clear()
                 event.messages.takeLast(30).forEach { addMessageView(it, speak = false) }
-                pendingApprovals.clear()
-                event.pendingApprovals.forEach { pendingApprovals[it.approvalId] = it }
+                approvals.snapshot(event.pendingApprovals)
                 renderApprovals()
                 updateConnectionUi(true, runningGoal?.let { "执行中：$it" } ?: "已连接 · 等待指令")
-                if (pendingApprovals.isNotEmpty() && !isExpanded) {
+                if (approvals.cards.isNotEmpty() && !isExpanded) {
                     setExpanded(true)
                 }
             }
@@ -230,16 +234,19 @@ class OverlayService : Service() {
             }
 
             is HubEvent.ApprovalRequired -> {
-                pendingApprovals[event.item.approvalId] = event.item
+                approvals.add(event.item)
                 renderApprovals()
                 updateStatusDotColor()
-                if (!isExpanded) setExpanded(true)
+                if (approvals.cards.isNotEmpty() && !isExpanded) setExpanded(true)
             }
 
             is HubEvent.ApprovalResolved -> {
-                pendingApprovals.remove(event.item.approvalId)
+                val wasPending = approvals.resolve(event.item.approvalId)
                 renderApprovals()
                 updateStatusDotColor()
+                if (wasPending && event.item.status == "approved" && approvals.cards.isEmpty() && isExpanded) {
+                    setExpanded(false)
+                }
             }
 
             is HubEvent.StatusChanged -> {
@@ -574,6 +581,7 @@ class OverlayService : Service() {
     }
 
     private fun setExpanded(expand: Boolean) {
+        if (expand && approvals.waitingForCollapse) return
         isExpanded = expand
         if (expand) {
             savedPillX = layoutParams.x
@@ -597,6 +605,7 @@ class OverlayService : Service() {
             messagesScroll.post { messagesScroll.fullScroll(View.FOCUS_DOWN) }
         } else {
             hideKeyboard()
+            inputEdit.clearFocus()
             expandedSheet.visibility = View.GONE
             collapsedPill.visibility = View.VISIBLE
 
@@ -816,17 +825,17 @@ class OverlayService : Service() {
 
     private fun updateConnectionUi(connected: Boolean, label: String) {
         headerStatus.text = "JARVIS · $label"
-        pillLabel.text = when {
-            pendingApprovals.isNotEmpty() -> "待确认!"
-            runningGoal != null -> "执行中"
-            else -> "JARVIS"
-        }
         updateStatusDotColor()
     }
 
     private fun updateStatusDotColor() {
+        pillLabel.text = when {
+            approvals.cards.isNotEmpty() -> "待确认!"
+            runningGoal != null -> "执行中"
+            else -> "JARVIS"
+        }
         val colorHex = when {
-            pendingApprovals.isNotEmpty() -> "#F59E0B"
+            approvals.cards.isNotEmpty() -> "#F59E0B"
             !isConnected -> "#EF4444"
             runningGoal != null -> "#C7A4FF"
             else -> "#76E4BC"
@@ -880,9 +889,27 @@ class OverlayService : Service() {
         }
     }
 
+    private fun answerApproval(item: ApprovalItem, approved: Boolean) {
+        val client = hubClient ?: return
+        if (!isConnected || !approvals.choose(item, approved)) return
+        if (approved) {
+            // Return input focus to the target app before the Hub wakes the executor.
+            setExpanded(false)
+            rootContainer.postDelayed({
+                if (hubClient === client && isConnected && approvals.finishCollapse(item)) {
+                    client.sendApproval(item.approvalId, true)
+                }
+            }, 150L)
+        } else {
+            client.sendApproval(item.approvalId, false)
+        }
+        renderApprovals()
+        updateStatusDotColor()
+    }
+
     private fun renderApprovals() {
         approvalsContainer.removeAllViews()
-        for (item in pendingApprovals.values) {
+        for (item in approvals.cards) {
             if (item.status != "pending") continue
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -906,13 +933,13 @@ class OverlayService : Service() {
                 text = "允许本次执行"
                 setTextColor(Color.parseColor("#052E16"))
                 background = roundedBg("#76E4BC", 10)
-                setOnClickListener { hubClient?.sendApproval(item.approvalId, true) }
+                setOnClickListener { answerApproval(item, true) }
             }
             val rejectBtn = Button(this).apply {
                 text = "拒绝"
                 setTextColor(Color.parseColor("#FECACA"))
                 background = roundedBg("#7F1D1D", 10)
-                setOnClickListener { hubClient?.sendApproval(item.approvalId, false) }
+                setOnClickListener { answerApproval(item, false) }
             }
             btnRow.addView(approveBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) })
             btnRow.addView(rejectBtn, LinearLayout.LayoutParams(0, dp(38), 1f))

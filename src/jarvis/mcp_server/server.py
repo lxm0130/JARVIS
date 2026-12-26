@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 import threading
@@ -10,6 +11,7 @@ from typing import Any, Literal
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult, ImageContent, TextContent
 
 from jarvis.config import JarvisSettings
 from jarvis.executor.adb_driver import AdbRootDriver
@@ -25,6 +27,17 @@ from jarvis.hub.web import build_hub_app
 from jarvis.mcp_server.auth import BearerAuthMiddleware, validate_network_binding
 from jarvis.models.actions import ActionResult, CoordSpace
 from jarvis.security.guard import SafetyGuard
+
+
+def _phone_frame_result(payload: dict[str, Any]) -> CallToolResult:
+    """Send a native MCP image, not a long base64 string in the model's text context."""
+    frame = dict(payload.get("screen", payload))
+    image = ImageContent(data=frame.pop("image_base64"), mime_type=frame["mime_type"])
+    meta = {**payload, "screen": frame} if "screen" in payload else frame
+    return CallToolResult(
+        content=[TextContent(text=json.dumps(meta)), image],
+        structured_content=meta,
+    )
 
 
 class AtomicControlService:
@@ -72,6 +85,67 @@ class AtomicControlService:
         fg = await self.driver.get_foreground()
         return fg.model_dump()
 
+    async def _authorize_gesture(
+        self,
+        action: str,
+        args: dict[str, Any],
+        intent: str,
+        approval_id: str | None,
+        phone_package: str | None,
+    ) -> dict[str, Any] | None:
+        """None for an allowed action. Only the phone MCP wrappers supply phone_package."""
+        generation = self.hub.goal_generation
+        phone = phone_package is not None
+
+        def blocked(reason: str) -> dict[str, Any]:
+            return ActionResult(ok=False, action=action, status="blocked", message=reason).model_dump()
+
+        def active() -> bool:
+            return bool(self.hub.running_goal) and not self.hub.abort_requested and (
+                self.hub.goal_generation == generation
+            )
+
+        fg = await self.driver.get_foreground()
+        if phone and (not active() or fg.package in ("", "unknown") or fg.activity in ("", "unknown")):
+            return blocked("No active phone task or unknown foreground")
+        assessment = self.guard.evaluate(
+            action, args, foreground=fg, intent_summary=intent,
+            approval_id=None if phone else approval_id,
+        )
+        if assessment.decision == "allow" and (not phone or fg.package == phone_package):
+            return None
+        if not phone or assessment.decision == "deny":
+            return ActionResult(
+                ok=False,
+                action=action,
+                status="confirmation_required" if assessment.decision == "confirm" else "blocked",
+                message=assessment.reason,
+                approval_id=assessment.approval_id,
+                risk_reason=assessment.reason,
+                details={"matched_rules": assessment.matched_rules, "foreground": fg.model_dump()},
+            ).model_dump()
+
+        # Never accept a CLI-supplied token. Bind even ordinary approvals to the
+        # exact action, task and foreground. Do not echo input data to clients.
+        reason = assessment.reason or "请确认本次手机操作"
+        token = assessment.approval_id or self.guard.issue_approval(action, args, reason)
+        display = {"characters": len(args["text"])} if action == "input_text" else args
+        approved = await self.hub.request_approval(
+            action=action, args={"package": fg.package, "activity": fg.activity, **display},
+            reason=reason, approval_id=token, timeout_seconds=40,
+        )
+        if not self.guard.consume_approval(token, action, args) or not approved or not active():
+            return blocked("Approval missing, expired or cancelled")
+        # Let the phone sheet release focus before checking the target again.
+        if self.hub.snapshot().connected_clients:
+            await asyncio.sleep(0.15)
+        current = await self.driver.get_foreground()
+        if not active() or (current.package, current.activity, current.raw_component) != (
+            fg.package, fg.activity, fg.raw_component
+        ):
+            return blocked("Phone task or foreground changed")
+        return None
+
     async def tap(
         self,
         x: float,
@@ -79,22 +153,15 @@ class AtomicControlService:
         coord_space: CoordSpace = "normalized",
         intent_summary: str = "",
         approval_id: str | None = None,
+        *,
+        _phone_package: str | None = None,
     ) -> dict[str, Any]:
-        fg = await self.driver.get_foreground()
         args = {"x": x, "y": y, "coord_space": coord_space}
-        assessment = self.guard.evaluate(
-            "tap", args, foreground=fg, intent_summary=intent_summary, approval_id=approval_id
+        blocked = await self._authorize_gesture(
+            "tap", args, intent_summary, approval_id, _phone_package
         )
-        if assessment.decision != "allow":
-            return ActionResult(
-                ok=False,
-                action="tap",
-                status="confirmation_required" if assessment.decision == "confirm" else "blocked",
-                message=assessment.reason,
-                approval_id=assessment.approval_id,
-                risk_reason=assessment.reason,
-                details={"matched_rules": assessment.matched_rules, "foreground": fg.model_dump()},
-            ).model_dump()
+        if blocked:
+            return blocked
 
         try:
             result = await self.driver.tap(x, y, coord_space=coord_space)
@@ -112,8 +179,9 @@ class AtomicControlService:
         coord_space: CoordSpace = "normalized",
         intent_summary: str = "",
         approval_id: str | None = None,
+        *,
+        _phone_package: str | None = None,
     ) -> dict[str, Any]:
-        fg = await self.driver.get_foreground()
         args = {
             "x1": x1,
             "y1": y1,
@@ -122,19 +190,11 @@ class AtomicControlService:
             "duration_ms": duration_ms,
             "coord_space": coord_space,
         }
-        assessment = self.guard.evaluate(
-            "swipe", args, foreground=fg, intent_summary=intent_summary, approval_id=approval_id
+        blocked = await self._authorize_gesture(
+            "swipe", args, intent_summary, approval_id, _phone_package
         )
-        if assessment.decision != "allow":
-            return ActionResult(
-                ok=False,
-                action="swipe",
-                status="confirmation_required" if assessment.decision == "confirm" else "blocked",
-                message=assessment.reason,
-                approval_id=assessment.approval_id,
-                risk_reason=assessment.reason,
-                details={"matched_rules": assessment.matched_rules, "foreground": fg.model_dump()},
-            ).model_dump()
+        if blocked:
+            return blocked
 
         try:
             result = await self.driver.swipe(
@@ -149,22 +209,15 @@ class AtomicControlService:
         text: str,
         intent_summary: str = "",
         approval_id: str | None = None,
+        *,
+        _phone_package: str | None = None,
     ) -> dict[str, Any]:
-        fg = await self.driver.get_foreground()
         args = {"text": text}
-        assessment = self.guard.evaluate(
-            "input_text", args, foreground=fg, intent_summary=intent_summary, approval_id=approval_id
+        blocked = await self._authorize_gesture(
+            "input_text", args, intent_summary, approval_id, _phone_package
         )
-        if assessment.decision != "allow":
-            return ActionResult(
-                ok=False,
-                action="input_text",
-                status="confirmation_required" if assessment.decision == "confirm" else "blocked",
-                message=assessment.reason,
-                approval_id=assessment.approval_id,
-                risk_reason=assessment.reason,
-                details={"matched_rules": assessment.matched_rules, "foreground": fg.model_dump()},
-            ).model_dump()
+        if blocked:
+            return blocked
 
         try:
             result = await self.driver.input_text(text)
@@ -358,6 +411,9 @@ def create_mcp_server(
     mcp = MCPServer(
         name="jarvis-android-control",
         instructions=(
+            "Use scaled for screenshot pixels, normalized for 0..1000. "
+            "Phone approval is handled by the server. Stop on denial and return plain text."
+        ) if cfg.phone_keys else (
             "Atomic control and mobile interaction box interface for a rooted Android device. "
             "Coordinates default to normalized [0, 1000] space unless coord_space='physical' is specified. "
             "If an action returns status='confirmation_required', use request_phone_approval() or ask the human "
@@ -365,15 +421,28 @@ def create_mcp_server(
         ),
     )
 
-    @mcp.tool()
-    async def get_screen(allow_cached: bool = False) -> dict[str, Any]:
-        """Capture the current Android screen and return base64 JPEG, physical/scaled resolution, scale ratio, rotation, and dHash."""
-        return await service.get_screen(allow_cached=allow_cached)
+    # MCP 2.x does not allow CallToolResult in a union. Keep the legacy JSON output
+    # schema intact for non-phone clients while exposing the same two tool names.
+    if cfg.phone_keys:
+        @mcp.tool(name="get_screen")
+        async def phone_screen(allow_cached: bool = False) -> CallToolResult:
+            """Capture the screen as an image. Use coord_space='scaled' for pixels at scaled_width x scaled_height."""
+            return _phone_frame_result(await service.get_screen(allow_cached=allow_cached))
 
-    @mcp.tool()
-    async def wait_for_screen_settle(previous_dhash: str = "", max_wait_ms: int = 1200) -> dict[str, Any]:
-        """Event-driven changed-frame wait: polls until screen transitions from previous_dhash and stabilizes, returning early."""
-        return await service.wait_for_screen_settle(previous_dhash=previous_dhash, max_wait_ms=max_wait_ms)
+        @mcp.tool(name="wait_for_screen_settle")
+        async def phone_settle(previous_dhash: str = "", max_wait_ms: int = 1200) -> CallToolResult:
+            """Wait for a visual transition; return the settled image, metadata and changed flag."""
+            return _phone_frame_result(await service.wait_for_screen_settle(previous_dhash, max_wait_ms))
+    else:
+        @mcp.tool()
+        async def get_screen(allow_cached: bool = False) -> dict[str, Any]:
+            """Capture the current Android screen and return base64 JPEG, physical/scaled resolution, scale ratio, rotation, and dHash."""
+            return await service.get_screen(allow_cached=allow_cached)
+
+        @mcp.tool()
+        async def wait_for_screen_settle(previous_dhash: str = "", max_wait_ms: int = 1200) -> dict[str, Any]:
+            """Event-driven changed-frame wait: polls until screen transitions from previous_dhash and stabilizes, returning early."""
+            return await service.wait_for_screen_settle(previous_dhash=previous_dhash, max_wait_ms=max_wait_ms)
 
     @mcp.tool()
     async def get_foreground() -> dict[str, Any]:
@@ -395,6 +464,7 @@ def create_mcp_server(
             coord_space=coord_space,
             intent_summary=intent_summary,
             approval_id=approval_id,
+            _phone_package=cfg.phone_touch_package if cfg.phone_keys else None,
         )
 
     @mcp.tool()
@@ -418,6 +488,7 @@ def create_mcp_server(
             coord_space=coord_space,
             intent_summary=intent_summary,
             approval_id=approval_id,
+            _phone_package=cfg.phone_touch_package if cfg.phone_keys else None,
         )
 
     @mcp.tool()
@@ -431,6 +502,7 @@ def create_mcp_server(
             text=text,
             intent_summary=intent_summary,
             approval_id=approval_id,
+            _phone_package=cfg.phone_touch_package if cfg.phone_keys else None,
         )
 
     @mcp.tool()

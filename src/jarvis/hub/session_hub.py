@@ -31,6 +31,7 @@ class SessionHub:
 
         self._clients: dict[WebSocket, asyncio.AbstractEventLoop] = {}
         self._running_goal: str | None = None
+        self._goal_generation = 0
         self._abort_requested: bool = False
         self._available_models: list[ModelProfileInfo] = []
         self._active_model_id: str = ""
@@ -45,6 +46,11 @@ class SessionHub:
     @property
     def running_goal(self) -> str | None:
         return self._running_goal
+
+    @property
+    def goal_generation(self) -> int:
+        """Identify the current task even when the next instruction has identical text."""
+        return self._goal_generation
 
     @property
     def active_model_id(self) -> str:
@@ -208,6 +214,7 @@ class SessionHub:
         await self.broadcast({"type": "capture_visibility", "data": {"hidden": hidden}})
 
     async def set_running_goal(self, goal: str | None) -> None:
+        self._goal_generation += 1
         self._running_goal = goal
         if goal is not None:
             self._abort_requested = False
@@ -222,6 +229,7 @@ class SessionHub:
         )
 
     async def request_abort(self) -> None:
+        self._goal_generation += 1
         self._abort_requested = True
         msg = self._append_message(
             role="system",
@@ -338,30 +346,38 @@ class SessionHub:
     ) -> bool:
         """Push an interactive high-risk confirmation card to the phone UI and await response."""
         aid = approval_id or f"hub_appr_{secrets.token_hex(6)}"
+        if aid in self._approvals:
+            return False
         item = ApprovalItem(approval_id=aid, action=action, args=args, reason=reason, status="pending")
         self._approvals[aid] = item
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[bool] = loop.create_future()
         self._approval_futures[aid] = fut
 
-        await self.broadcast({"type": "approval_required", "data": item.model_dump()})
         try:
+            await self.broadcast({"type": "approval_required", "data": item.model_dump()})
             approved = await asyncio.wait_for(fut, timeout=timeout_seconds)
             return bool(approved)
         except asyncio.TimeoutError:
-            item.status = "expired"
-            await self.broadcast({"type": "approval_resolved", "data": item.model_dump()})
             return False
         finally:
             self._approval_futures.pop(aid, None)
+            self._approvals.pop(aid, None)
+            if item.status == "pending":
+                item.status = "expired"
+                await self.broadcast({"type": "approval_resolved", "data": item.model_dump()})
 
     async def resolve_approval(self, approval_id: str, approved: bool) -> ApprovalItem | None:
         item = self._approvals.get(approval_id)
-        if item is None:
+        fut = self._approval_futures.get(approval_id)
+        if item is None or item.status != "pending" or fut is None or fut.done():
             return None
         item.status = "approved" if approved else "rejected"
-        fut = self._approval_futures.get(approval_id)
-        if fut is not None and not fut.done():
-            fut.get_loop().call_soon_threadsafe(fut.set_result, approved)
+
+        def deliver() -> None:
+            if not fut.done():
+                fut.set_result(approved)
+
+        fut.get_loop().call_soon_threadsafe(deliver)
         await self.broadcast({"type": "approval_resolved", "data": item.model_dump()})
         return item

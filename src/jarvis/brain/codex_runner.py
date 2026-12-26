@@ -76,11 +76,12 @@ class CodexCliRunner:
             str(output_file),
         ]
         if self.phone_token:
-            from jarvis.brain.phone_cli import MCP, PHONE_TOOLS
+            from jarvis.brain.phone_cli import MCP, phone_tools
+
             argv.extend(["--disable","shell_tool","-c", f'mcp_servers.jarvis-android.url="{MCP}"',
                          "-c",'mcp_servers.jarvis-android.bearer_token_env_var="JARVIS_MCP_AUTH_TOKEN"',
                          "-c","mcp_servers.jarvis-android.required=true"])
-            for tool in PHONE_TOOLS:
+            for tool in phone_tools(interactive=self.hub is not None):
                 argv.extend(["-c", f'mcp_servers.jarvis-android.tools.{tool}.approval_mode="approve"'])
         if self.model and self.model != "default":
             argv.extend(["--model", self.model])
@@ -99,11 +100,6 @@ class CodexCliRunner:
                 await self.hub.post_assistant_reply(msg, kind="alert")
             return CodexRunResult(ok=False, output=msg, stopped_reason="codex_not_found")
 
-        prompt = _CODEX_PROMPT_TEMPLATE.format(goal=goal.strip())
-        if self.hub is not None:
-            await self.hub.set_running_goal(goal)
-            await self.hub.post_assistant_reply(f"正在使用 [{model_label}] 处理：{goal}", kind="step")
-
         before_reply_count = (
             len([m for m in self.hub.snapshot().messages if m.role == "assistant" and m.kind == "reply"])
             if self.hub is not None
@@ -115,25 +111,29 @@ class CodexCliRunner:
             argv = self.build_argv(binary, out_file)
             options = {}
             if self.phone_token:
-                from jarvis.brain.phone_cli import PHONE_RULES, cli_env
-                prompt += PHONE_RULES
-                options = {"cwd":tmp_dir, "env":dict(cli_env("codex"), JARVIS_MCP_AUTH_TOKEN=self.phone_token)}
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
-                **options,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+                from jarvis.brain.phone_cli import cli_env, phone_prompt
 
+                prompt = phone_prompt(goal, interactive=self.hub is not None)
+                options = {"cwd":tmp_dir, "env":dict(cli_env("codex"), JARVIS_MCP_AUTH_TOKEN=self.phone_token)}
+            else:
+                prompt = _CODEX_PROMPT_TEMPLATE.format(goal=goal.strip())
             try:
+                if self.hub is not None:
+                    await self.hub.set_running_goal(goal)
+                    await self.hub.post_assistant_reply(f"正在使用 [{model_label}] 处理：{goal}", kind="step")
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    **options,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
                 comm_task = asyncio.create_task(proc.communicate(input=prompt.encode("utf-8")))
                 elapsed = 0.0
                 poll_step = 0.25
 
                 while not comm_task.done():
                     if self.hub is not None and self.hub.abort_requested:
-                        self.hub.clear_abort()
                         proc.terminate()
                         try:
                             await asyncio.wait_for(comm_task, timeout=3.0)

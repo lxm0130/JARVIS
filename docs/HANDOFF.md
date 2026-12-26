@@ -1,12 +1,27 @@
 # JARVIS Engineering Handoff & Verification Snapshot
 
-> **Last updated**: 2026-12-25  
+> **Last updated**: 2026-12-26
 > **Repository**: https://github.com/lxm0130/JARVIS (`main` branch)  
-> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**75/75 passed**, 0 warnings) | `android-overlay` (`testDebugUnitTest`, `assembleDebug`, `assembleRelease` R8)
+> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**94/94 passed**) | `android-overlay` v0.5.1 (`testDebugUnitTest`: 12 passed, `assembleDebug`, `assembleRelease` R8)
 
 ---
 
-## Termux vision engine & capsule settings — current handoff (read first)
+## Phone CLI vision and gestures (v0.5.1)
+
+- Phone MCP returns native image blocks plus dimensions/metadata, not a base64 string in the text context. The Python client rebuilds the legacy frame dictionary. Non-phone server schemas and the 11 tool names are unchanged.
+- The phone CLI runners grant eight specific tool calls only with a Hub (five without it). Gesture approval happens on the execution side: default per-action, 40 s timeout, one-time token bound to exact arguments, task and foreground rechecked after approval. The capsule releases focus before sending approval. See [Termux guide](../deploy/TERMUX_DEPLOY_GUIDE.md) for scope and privacy.
+- On Sony XQ-FS72, 1080×2340, hybrid mode, an isolated offline test activity randomized a four-digit string and a target. Each Hub task used the real CLI, no coordinates or digits in the prompt. The temporary test package setting was limited to that activity's package and removed after testing. This is **not** evidence of accuracy across other apps or keyboards.
+
+| CLI | Target → actual tap (physical px) | Horizontal swipe | Text verification |
+| --- | --- | --- | --- |
+| Codex | (522,729) → (523,729) | −782 px | 7677 matched |
+| Agy | (277,1060) → (276,1060) | −711 px | 5285 matched |
+
+Both CLI runs dismissed a visibly obstructing keyboard with one BACK before visually confirming the green target, swipe success and input match. Test activity events independently confirmed the actions. Unicode/clipboard input was not tested.
+
+A separate run on v0.5.1 used **default approvals**, without a package exemption. The connected capsule showed one Codex tap request. After human approval the app received one hit (789,1013) against (790,1012); the model verified the green disk. The Hub returned to idle with no pending cards.
+
+## Termux vision engine & capsule settings
 
 See [VISION_ENGINE.md](VISION_ENGINE.md) for the complete architecture, security boundaries, and live stats:
 - **Backend & Hot-Reconfigure APIs**:
@@ -55,7 +70,7 @@ See [VISION_ENGINE.md](VISION_ENGINE.md) for the complete architecture, security
 ---
 
 ## 2. Known Real-World Gotchas (Live-Diagnosed & Documented)
-1. **Codex CLI Headless MCP Tool Approval (Critical!)**:
+1. **Codex CLI Headless MCP Tool Approval (legacy VPS only, not Termux)**:
    - `codex exec` runs non-interactively and blocks write/side-effect MCP tools by default (`"当前无法获取手机操作授权"`).
    - Fix: In `~/.codex/config.toml`, add `default_tools_approval_mode = "approve"` and `required = true` under `[mcp_servers.jarvis-android]`, and use `bearer_token_env_var = "JARVIS_MCP_AUTH_TOKEN"` (inherited automatically from `.env` by `jarvis.service`).
 2. **Codex CLI Requires Node.js 20+ on Ubuntu 22.04**:

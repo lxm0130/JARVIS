@@ -113,11 +113,20 @@ class MCPControlClient(ControlClient):
         if self._session is None:
             raise RuntimeError("MCPControlClient must be used inside an `async with` block")
         result = await self._session.call_tool(name, arguments or {})
-        if getattr(result, "structuredContent", None) is not None:
-            return dict(result.structuredContent)
-        # Fallback: parse JSON text content from MCP TextContent block
-        for block in result.content:
-            text = getattr(block, "text", None)
-            if text:
-                return json.loads(text)
-        raise RuntimeError(f"MCP tool '{name}' returned empty content")
+        structured = getattr(result, "structured_content", None)
+        if structured is None:
+            structured = getattr(result, "structuredContent", None)
+        if structured is None:
+            text = next((b.text for b in result.content if getattr(b, "text", None)), None)
+            if text is None:
+                raise RuntimeError(f"MCP tool '{name}' returned empty content")
+            structured = json.loads(text)
+        data = dict(structured)
+        if name in {"get_screen", "wait_for_screen_settle"}:
+            image = next((b for b in result.content if b.type == "image"), None)
+            if image is not None:
+                frame = dict(data["screen"]) if name == "wait_for_screen_settle" else data
+                frame["image_base64"] = image.data
+                if name == "wait_for_screen_settle":
+                    data["screen"] = frame
+        return data

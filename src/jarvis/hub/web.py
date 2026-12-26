@@ -79,7 +79,7 @@ def build_hub_app(
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         approval_id = request.path_params["approval_id"]
         body = await request.json()
-        approved = bool(body.get("approved", False))
+        approved = body.get("approved") is True
         item = await hub.resolve_approval(approval_id, approved)
         if item is None:
             return JSONResponse({"error": "Approval not found"}, status_code=404)
@@ -356,7 +356,7 @@ def build_hub_app(
                     source = "voice" if data.get("source") == "voice" else "text"
                     await hub.post_user_message(str(data["text"]), source=source)
                 elif msg_type == "approval":
-                    await hub.resolve_approval(str(data.get("approval_id", "")), bool(data.get("approved")))
+                    await hub.resolve_approval(str(data.get("approval_id", "")), data.get("approved") is True)
                 elif msg_type == "abort":
                     await hub.request_abort()
                 elif msg_type == "select_model":

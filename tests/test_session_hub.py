@@ -53,6 +53,42 @@ def test_hub_pwa_routes_and_auth() -> None:
         assert echo["data"]["text"] == "打开设置"
 
 
+async def test_only_first_approval_counts_and_cancelled_cards_expire() -> None:
+    hub = SessionHub()
+    task = asyncio.create_task(hub.request_approval("tap", {}, "test"))
+    await asyncio.sleep(0)
+    pending, = hub.snapshot().pending_approvals
+    first = await hub.resolve_approval(pending.approval_id, False)
+    assert await hub.resolve_approval(pending.approval_id, True) is None
+    assert not await task and first.status == "rejected"
+    task = asyncio.create_task(hub.request_approval("tap", {}, "test"))
+    await asyncio.sleep(0)
+    pending, = hub.snapshot().pending_approvals
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert not hub.snapshot().pending_approvals
+    assert await hub.resolve_approval(pending.approval_id, True) is None
+
+
+async def test_non_boolean_approval_does_not_authorize():
+    import httpx
+
+    hub = SessionHub()
+    app = build_hub_app(hub, auth_token="test")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+        headers={"Authorization": "Bearer test"},
+    ) as client:
+        task = asyncio.create_task(hub.request_approval("tap", {}, "test"))
+        await asyncio.sleep(0)
+        pending, = hub.snapshot().pending_approvals
+        response = await client.post(
+            "/api/approvals/" + pending.approval_id, json={"approved": "false"}
+        )
+        assert response.json()["status"] == "rejected"
+        assert not await task
+
+
 async def test_get_screen_broadcasts_stealth_overlay_visibility() -> None:
     hub = SessionHub()
     events: list[dict] = []

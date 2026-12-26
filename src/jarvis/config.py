@@ -62,6 +62,10 @@ class JarvisSettings(BaseSettings):
     brain_backend: Literal["openai", "gemini", "codex", "agy"] = "openai"
     models_config_path: Path = Path("config/models.yaml")
     phone_keys: bool = False
+    # Optional, single foreground package for supervised phone automation. Never a glob.
+    phone_touch_package: str = Field(
+        default="", pattern=r"^(?:[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+)?$"
+    )
     model_state_path: Path = Path(".jarvis_model_state.json")
     active_model_id: str = ""
     agy_command: str = "agy"
