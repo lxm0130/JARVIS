@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import shlex
@@ -28,11 +29,13 @@ class RootAction(str, Enum):
     LOCAL_VIDEO_PIPE = "local_video_pipe"
     SCREENRECORD_H264 = "screenrecord_h264"
     DUMPSYS_TOP_ACTIVITY = "dumpsys_top_activity"
+    FOCUSED_WINDOW = "focused_window"
     INPUT_TAP = "input_tap"
     INPUT_SWIPE = "input_swipe"
     INPUT_KEYEVENT = "input_keyevent"
     INPUT_ASCII_TEXT = "input_ascii_text"
     SET_CLIPBOARD_TEXT = "set_clipboard_text"
+    WRITE_OVERLAY_CLIP = "write_overlay_clip"
     START_ACTIVITY_COMPONENT = "start_activity_component"
     START_ACTIVITY_URI = "start_activity_uri"
     RESOLVE_LAUNCHER = "resolve_launcher"
@@ -141,6 +144,9 @@ class RootExecutor:
         if action == RootAction.DUMPSYS_TOP_ACTIVITY:
             return "dumpsys activity activities"
 
+        if action == RootAction.FOCUSED_WINDOW:
+            return "dumpsys window | grep -E 'mCurrentFocus=|isKeyguardShowing=|mDreamingLockscreen=|mScreenOnFully='"
+
         if action == RootAction.INPUT_TAP:
             x = self._require_non_neg_int(params.get("x"), "x")
             y = self._require_non_neg_int(params.get("y"), "y")
@@ -170,11 +176,22 @@ class RootExecutor:
             encoded = text.replace(" ", "%s")
             return f"input text {shlex.quote(encoded)}"
 
+        if action == RootAction.WRITE_OVERLAY_CLIP:
+            text = params.get("text")
+            if not isinstance(text, str) or not 1 <= len(text) <= 500 or re.search(r"[\x00-\x1f\x7f-\x9f]", text):
+                raise RootSecurityError("Expected 1..500 printable Unicode characters")
+            payload = base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii")
+            return (
+                "am broadcast --user current --receiver-foreground "
+                "-n com.jarvis.overlay/.ClipboardReceiver -a com.jarvis.overlay.WRITE_CLIP "
+                f"--es payload {shlex.quote(payload)}"
+            )
+
         if action == RootAction.SET_CLIPBOARD_TEXT:
             text = str(params.get("text", ""))
             if not text or "\x00" in text:
                 raise RootSecurityError("Clipboard text must be non-empty and free of NUL bytes")
-            # Android 11+ supports `cmd clipboard set text <str>` under shell/root
+            # Legacy ROMs only. Some devices print "No shell command implementation" and exit 0.
             return f"cmd clipboard set text {shlex.quote(text)}"
 
         if action == RootAction.START_ACTIVITY_COMPONENT:

@@ -12,7 +12,7 @@ from PIL import Image
 from jarvis.executor.base import DeviceDriver
 from jarvis.executor.coords import CoordinateMapper
 from jarvis.executor.frame_stream import FrameStreamBuffer, FrameStreamProvider
-from jarvis.executor.root_executor import RootAction, RootExecutor
+from jarvis.executor.root_executor import LocalRootExecutor, RootAction, RootExecutor
 from jarvis.models.actions import ActionResult, AllowedKeyCode, CoordSpace
 from jarvis.models.screen import DeviceInfo, ForegroundInfo, ScreenCapture
 from jarvis.security.loop_guard import compute_dhash
@@ -25,6 +25,11 @@ _TOP_ACTIVITY_PATTERNS = [
     re.compile(r"ResumedActivity:\s*ActivityRecord\{[^\s]+\s+\w+\s+([a-zA-Z0-9_.]+/[^\s}]+)"),
 ]
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def needs_clipboard(text: str) -> bool:
+    # Android input text interprets literal "%s" as a space.
+    return "%s" in text or not text.isascii() or not text.isprintable() or any(c in "`$;|&<>" for c in text)
 
 
 class AdbRootDriver(DeviceDriver):
@@ -41,6 +46,7 @@ class AdbRootDriver(DeviceDriver):
         stream_provider: FrameStreamProvider | None = None,
     ) -> None:
         self.executor = executor
+        self._clipboard_lock = asyncio.Lock()
         self.screen_max_dim = screen_max_dim
         self.screen_quality = screen_quality
         self.prefer_silent_capture = prefer_silent_capture
@@ -229,6 +235,19 @@ class AdbRootDriver(DeviceDriver):
         return await self.frame_buffer.wait_for_settle(previous_dhash, max_wait_ms=max_wait_ms)
 
     async def get_foreground(self) -> ForegroundInfo:
+        if isinstance(self.executor, LocalRootExecutor):
+            # A resumed Activity can remain behind the lock screen or notification shade.
+            res = await self._run_sync(self.executor.execute, RootAction.FOCUSED_WINDOW)
+            status = res.stdout_text
+            if res.returncode or re.search(
+                r"isKeyguardShowing=true|mDreamingLockscreen=true|mScreenOnFully=false", status
+            ):
+                return ForegroundInfo()
+            match = re.search(r"mCurrentFocus=Window\{\S+\s+u\d+\s+([\w.]+)/([\w.$]+)\}", status)
+            if not match:
+                return ForegroundInfo()
+            pkg, act = match.groups()
+            return ForegroundInfo(package=pkg, activity=act, raw_component=f"{pkg}/{act}")
         res = await self._run_sync(
             self.executor.execute,
             RootAction.DUMPSYS_TOP_ACTIVITY,
@@ -304,9 +323,7 @@ class AdbRootDriver(DeviceDriver):
         )
 
     async def input_text(self, text: str) -> ActionResult:
-        is_ascii = all(0x20 <= ord(ch) <= 0x7E for ch in text) and not any(
-            ch in "`$;|&<>" for ch in text
-        )
+        is_ascii = not needs_clipboard(text)
         if is_ascii:
             res = await self._run_sync(self.executor.execute, RootAction.INPUT_ASCII_TEXT, text=text)
             ok = res.returncode == 0
@@ -318,19 +335,30 @@ class AdbRootDriver(DeviceDriver):
                 details={"method": "input_text", "length": len(text)},
             )
 
-        # Unicode / CJK fallback without third-party closed-source APKs: Root clipboard + KEYCODE_PASTE
-        clip_res = await self._run_sync(self.executor.execute, RootAction.SET_CLIPBOARD_TEXT, text=text)
-        if clip_res.returncode != 0:
-            return ActionResult(
-                ok=False,
-                action="input_text",
-                status="error",
-                message=(
-                    "Unicode input via `cmd clipboard set text` failed on this ROM. "
-                    f"stderr={clip_res.stderr_text}"
-                ),
-                details={"method": "clipboard_paste", "length": len(text)},
-            )
+        if not text or len(text) > 500 or re.search(r"[\x00-\x1f\x7f-\x9f]", text):
+            return ActionResult(ok=False, action="input_text", status="blocked", message="Invalid text")
+        async with self._clipboard_lock:
+            return await self._paste_unicode(text)
+
+    async def _paste_unicode(self, text: str) -> ActionResult:
+        def failure(message: str) -> ActionResult:
+            return ActionResult(ok=False, action="input_text", status="error", message=message)
+
+        before = await self.get_foreground()
+        if before.package in ("", "unknown") or before.activity in ("", "unknown"):
+            return failure("Unknown target; clipboard not modified")
+        local = isinstance(self.executor, LocalRootExecutor)
+        action = RootAction.WRITE_OVERLAY_CLIP if local else RootAction.SET_CLIPBOARD_TEXT
+        clip_res = await self._run_sync(self.executor.execute, action, text=text)
+        if local:
+            acknowledged = re.search(r"(?m)^Broadcast completed: result=2052\s*$", clip_res.stdout_text)
+        else:
+            acknowledged = not clip_res.stdout_text and not clip_res.stderr_text
+        if clip_res.returncode != 0 or not acknowledged:
+            return failure("Clipboard write unconfirmed; no paste. Termux requires capsule 0.5.2+.")
+        current = await self.get_foreground()
+        if (current.package, current.activity) != (before.package, before.activity):
+            return failure("Target changed; paste cancelled")
         paste_res = await self._run_sync(
             self.executor.execute,
             RootAction.INPUT_KEYEVENT,
@@ -342,9 +370,9 @@ class AdbRootDriver(DeviceDriver):
             action="input_text",
             status="executed" if ok else "error",
             message=(
-                f"Pasted Unicode text ({len(text)} chars) via Root clipboard"
+                f"Paste requested ({len(text)} chars); verify the field before continuing"
                 if ok
-                else f"Paste failed: {paste_res.stderr_text}"
+                else "Paste failed"
             ),
             details={"method": "clipboard_paste", "length": len(text)},
         )

@@ -74,8 +74,14 @@ async def dispatch_hub_message(
     if profile.backend in ("codex", "agy"):
         if settings.phone_keys:
             from jarvis.brain.phone_cli import login_state
-            if await login_state(profile.backend) != "ready":
-                await hub.post_assistant_reply("请在胶囊「模型 → CLI 账号」中完成登录。", kind="alert")
+            state = await login_state(profile.backend)
+            if state != "ready":
+                message = {
+                    "network": "无法检查账号，请检查 Termux 网络及后台联网权限，再刷新账号。",
+                    "missing": "本机未安装对应 CLI，请检查 Termux 部署。",
+                    "login": "请在胶囊「模型 → CLI 账号」中完成登录。",
+                }.get(state, "暂时无法检查 CLI 账号状态，请稍后刷新。")
+                await hub.post_assistant_reply(message, kind="alert")
                 return
         runner = registry.create_cli_runner(profile.id, hub=hub)
         await runner.run(text, model_label=profile.label)

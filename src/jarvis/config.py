@@ -62,6 +62,7 @@ class JarvisSettings(BaseSettings):
     brain_backend: Literal["openai", "gemini", "codex", "agy"] = "openai"
     models_config_path: Path = Path("config/models.yaml")
     phone_keys: bool = False
+    phone_cli_effort: Literal["default", "low", "medium", "high"] = "low"
     # Optional, single foreground package for supervised phone automation. Never a glob.
     phone_touch_package: str = Field(
         default="", pattern=r"^(?:[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+)?$"

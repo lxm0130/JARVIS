@@ -53,12 +53,14 @@ class AgyCliRunner:
         phone_token: str = "",
         *,
         model: str | None = None,
+        phone_effort: str = "low",
         timeout_seconds: float = 180.0,
         hub: SessionHub | None = None,
     ) -> None:
         self.phone_token = phone_token
         self.command = command
         self.model = model
+        self.phone_effort = phone_effort
         self.timeout_seconds = timeout_seconds
         self.hub = hub
 
@@ -92,6 +94,9 @@ class AgyCliRunner:
             interactive = self.hub is not None
             env = cli_env("agy")
             argv.extend(["--sandbox", "--settings", agy_settings(interactive=interactive)])
+            if self.phone_effort in {"low", "medium", "high"}:
+                argv.extend(["--effort", self.phone_effort])
+            argv.append("--disable-slash-commands")
             prompt = phone_prompt(goal, interactive=interactive)
             options = {"env":env, "cwd":env["HOME"], "stdin":asyncio.subprocess.DEVNULL}
             config = agy_config(env, self.phone_token)

@@ -8,7 +8,7 @@
 
 [Termux 智能混合视觉引擎与胶囊设置页（v0.5.0）](docs/VISION_ENGINE.md)
 
-[Termux 手机视觉操作与胶囊审批（v0.5.1）](deploy/TERMUX_DEPLOY_GUIDE.md)：Codex / Agy 可接收原生 MCP 图片，按截图坐标点击、滑动、输入并复核结果。手势默认逐次确认。
+[Termux 手机视觉操作与胶囊审批（v0.5.2）](deploy/TERMUX_DEPLOY_GUIDE.md)：Codex / Agy 手势可直接返回操作后的图片，连续任务减少重复截图调用。手势默认逐次确认，中文输入使用胶囊写入剪贴板再粘贴。
 
 ## 核心特性
 - **严格原子化 MCP Server（MCP SDK 2.x）**：仅暴露 8 个安卓原子工具（`get_screen`、`wait_for_screen_settle`、`get_foreground`、`tap`、`swipe`、`input_text`、`keyevent`、`start_activity`）与 3 个手机交互工具（`get_user_messages`、`reply_to_user`、`request_phone_approval`），**绝不向模型暴露裸 Shell**。

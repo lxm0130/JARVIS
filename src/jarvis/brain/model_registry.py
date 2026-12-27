@@ -541,6 +541,7 @@ class ModelRegistry:
                 command=cmd or self.settings.codex_command,
                 model=profile.model,
                 timeout_seconds=self.settings.codex_timeout_seconds,
+                phone_effort=self.settings.phone_cli_effort,
                 phone_token=self.settings.mcp_auth_token if self.settings.phone_keys else "",
                 hub=hub,
             )
@@ -549,6 +550,7 @@ class ModelRegistry:
                 command=cmd or self.settings.agy_command,
                 model=profile.model,
                 timeout_seconds=self.settings.agy_timeout_seconds,
+                phone_effort=self.settings.phone_cli_effort,
                 phone_token=self.settings.mcp_auth_token if self.settings.phone_keys else "",
                 hub=hub,
             )

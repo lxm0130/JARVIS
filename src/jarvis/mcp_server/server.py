@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import sys
 import threading
@@ -11,10 +10,10 @@ from typing import Any, Literal
 
 import uvicorn
 from mcp.server.mcpserver import MCPServer
-from mcp.types import CallToolResult, ImageContent, TextContent
+from mcp.types import CallToolResult
 
 from jarvis.config import JarvisSettings
-from jarvis.executor.adb_driver import AdbRootDriver
+from jarvis.executor.adb_driver import AdbRootDriver, needs_clipboard
 from jarvis.executor.base import DeviceDriver
 from jarvis.executor.coords import CoordinateOutOfBoundsError
 from jarvis.executor.daemon_driver import OnDeviceDaemonDriver
@@ -25,19 +24,9 @@ from jarvis.hub.session_hub import SessionHub
 from jarvis.hub.voice import OpenAICompatibleVoiceTranscriber, VoiceTranscriber
 from jarvis.hub.web import build_hub_app
 from jarvis.mcp_server.auth import BearerAuthMiddleware, validate_network_binding
+from jarvis.mcp_server.phone_steps import PhoneSteps
 from jarvis.models.actions import ActionResult, CoordSpace
 from jarvis.security.guard import SafetyGuard
-
-
-def _phone_frame_result(payload: dict[str, Any]) -> CallToolResult:
-    """Send a native MCP image, not a long base64 string in the model's text context."""
-    frame = dict(payload.get("screen", payload))
-    image = ImageContent(data=frame.pop("image_base64"), mime_type=frame["mime_type"])
-    meta = {**payload, "screen": frame} if "screen" in payload else frame
-    return CallToolResult(
-        content=[TextContent(text=json.dumps(meta)), image],
-        structured_content=meta,
-    )
 
 
 class AtomicControlService:
@@ -92,6 +81,7 @@ class AtomicControlService:
         intent: str,
         approval_id: str | None,
         phone_package: str | None,
+        expected_target: tuple[str, str] | None,
     ) -> dict[str, Any] | None:
         """None for an allowed action. Only the phone MCP wrappers supply phone_package."""
         generation = self.hub.goal_generation
@@ -108,6 +98,8 @@ class AtomicControlService:
         fg = await self.driver.get_foreground()
         if phone and (not active() or fg.package in ("", "unknown") or fg.activity in ("", "unknown")):
             return blocked("No active phone task or unknown foreground")
+        if expected_target and expected_target != (fg.package, fg.activity):
+            return blocked("Foreground changed; inspect a new image")
         assessment = self.guard.evaluate(
             action, args, foreground=fg, intent_summary=intent,
             approval_id=None if phone else approval_id,
@@ -128,6 +120,8 @@ class AtomicControlService:
         # Never accept a CLI-supplied token. Bind even ordinary approvals to the
         # exact action, task and foreground. Do not echo input data to clients.
         reason = assessment.reason or "请确认本次手机操作"
+        if action == "input_text" and needs_clipboard(args["text"]):
+            reason += " · 将覆盖系统剪贴板"
         token = assessment.approval_id or self.guard.issue_approval(action, args, reason)
         display = {"characters": len(args["text"])} if action == "input_text" else args
         approved = await self.hub.request_approval(
@@ -155,10 +149,11 @@ class AtomicControlService:
         approval_id: str | None = None,
         *,
         _phone_package: str | None = None,
+        _expected_target: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         args = {"x": x, "y": y, "coord_space": coord_space}
         blocked = await self._authorize_gesture(
-            "tap", args, intent_summary, approval_id, _phone_package
+            "tap", args, intent_summary, approval_id, _phone_package, _expected_target
         )
         if blocked:
             return blocked
@@ -181,6 +176,7 @@ class AtomicControlService:
         approval_id: str | None = None,
         *,
         _phone_package: str | None = None,
+        _expected_target: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         args = {
             "x1": x1,
@@ -191,7 +187,7 @@ class AtomicControlService:
             "coord_space": coord_space,
         }
         blocked = await self._authorize_gesture(
-            "swipe", args, intent_summary, approval_id, _phone_package
+            "swipe", args, intent_summary, approval_id, _phone_package, _expected_target
         )
         if blocked:
             return blocked
@@ -211,10 +207,11 @@ class AtomicControlService:
         approval_id: str | None = None,
         *,
         _phone_package: str | None = None,
+        _expected_target: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         args = {"text": text}
         blocked = await self._authorize_gesture(
-            "input_text", args, intent_summary, approval_id, _phone_package
+            "input_text", args, intent_summary, approval_id, _phone_package, _expected_target
         )
         if blocked:
             return blocked
@@ -380,6 +377,7 @@ async def _phone_navigation(service: AtomicControlService, action: str, value: s
         params = {"component_or_uri": value}
     else:
         return {"ok": False, "status": "blocked", "message": "Only package launches and HOME/BACK are allowed here."}
+    generation = service.hub.goal_generation
     if service.hub.abort_requested:
         return {"ok": False, "status": "blocked", "message": "Stopped"}
     result = await execute(value, intent_summary=intent)
@@ -389,7 +387,7 @@ async def _phone_navigation(service: AtomicControlService, action: str, value: s
             action=action, args=params, reason=result.get("risk_reason") or action,
             approval_id=token, timeout_seconds=40,
         )
-        if not approved or service.hub.abort_requested:
+        if not approved or service.hub.abort_requested or service.hub.goal_generation != generation:
             return {"ok": False, "status": "blocked", "message": "Navigation not approved"}
         return await execute(value, intent_summary=intent, approval_id=token)
     return result
@@ -421,18 +419,37 @@ def create_mcp_server(
         ),
     )
 
+    async def phone_navigation(action: str, value: str, intent: str) -> dict[str, Any]:
+        if steps.busy.locked():
+            return {"ok": False, "status": "blocked", "message": "Previous action in progress"}
+        async with steps.busy:
+            reason = steps.begin()
+            if reason:
+                return {"ok": False, "status": "blocked", "message": reason}
+            if not await steps.navigation_ready():
+                return {"ok": False, "status": "blocked", "message": "Check foreground first"}
+            result = await _phone_navigation(service, action, value, intent)
+            if result.get("ok"):
+                steps.invalidate()
+            return result
+
     # MCP 2.x does not allow CallToolResult in a union. Keep the legacy JSON output
     # schema intact for non-phone clients while exposing the same two tool names.
     if cfg.phone_keys:
+        steps = PhoneSteps(service, cfg)
+        mcp.tool()(steps.tap)
+        mcp.tool()(steps.swipe)
+        mcp.tool()(steps.input_text)
+
         @mcp.tool(name="get_screen")
         async def phone_screen(allow_cached: bool = False) -> CallToolResult:
             """Capture the screen as an image. Use coord_space='scaled' for pixels at scaled_width x scaled_height."""
-            return _phone_frame_result(await service.get_screen(allow_cached=allow_cached))
+            return await steps.screen(allow_cached=allow_cached)
 
         @mcp.tool(name="wait_for_screen_settle")
         async def phone_settle(previous_dhash: str = "", max_wait_ms: int = 1200) -> CallToolResult:
             """Wait for a visual transition; return the settled image, metadata and changed flag."""
-            return _phone_frame_result(await service.wait_for_screen_settle(previous_dhash, max_wait_ms))
+            return await steps.screen(settle=True, previous_dhash=previous_dhash, max_wait_ms=max_wait_ms)
     else:
         @mcp.tool()
         async def get_screen(allow_cached: bool = False) -> dict[str, Any]:
@@ -449,61 +466,59 @@ def create_mcp_server(
         """Return the current foreground Android package name and Activity."""
         return await service.get_foreground()
 
-    @mcp.tool()
-    async def tap(
-        x: float,
-        y: float,
-        coord_space: CoordSpace = "normalized",
-        intent_summary: str = "",
-        approval_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Tap at (x, y). Defaults to normalized [0..1000] coordinates. Enforces bounds and sensitive-screen confirmation."""
-        return await service.tap(
-            x=x,
-            y=y,
-            coord_space=coord_space,
-            intent_summary=intent_summary,
-            approval_id=approval_id,
-            _phone_package=cfg.phone_touch_package if cfg.phone_keys else None,
-        )
+    if not cfg.phone_keys:
+        @mcp.tool()
+        async def tap(
+            x: float,
+            y: float,
+            coord_space: CoordSpace = "normalized",
+            intent_summary: str = "",
+            approval_id: str | None = None,
+        ) -> dict[str, Any]:
+            """Tap at (x, y). Defaults to normalized [0..1000] coordinates. Enforces bounds and sensitive-screen confirmation."""
+            return await service.tap(
+                x=x,
+                y=y,
+                coord_space=coord_space,
+                intent_summary=intent_summary,
+                approval_id=approval_id,
+            )
 
-    @mcp.tool()
-    async def swipe(
-        x1: float,
-        y1: float,
-        x2: float,
-        y2: float,
-        duration_ms: int = 300,
-        coord_space: CoordSpace = "normalized",
-        intent_summary: str = "",
-        approval_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Swipe from (x1, y1) to (x2, y2) over duration_ms (50..3000ms)."""
-        return await service.swipe(
-            x1=x1,
-            y1=y1,
-            x2=x2,
-            y2=y2,
-            duration_ms=duration_ms,
-            coord_space=coord_space,
-            intent_summary=intent_summary,
-            approval_id=approval_id,
-            _phone_package=cfg.phone_touch_package if cfg.phone_keys else None,
-        )
+        @mcp.tool()
+        async def swipe(
+            x1: float,
+            y1: float,
+            x2: float,
+            y2: float,
+            duration_ms: int = 300,
+            coord_space: CoordSpace = "normalized",
+            intent_summary: str = "",
+            approval_id: str | None = None,
+        ) -> dict[str, Any]:
+            """Swipe from (x1, y1) to (x2, y2) over duration_ms (50..3000ms)."""
+            return await service.swipe(
+                x1=x1,
+                y1=y1,
+                x2=x2,
+                y2=y2,
+                duration_ms=duration_ms,
+                coord_space=coord_space,
+                intent_summary=intent_summary,
+                approval_id=approval_id,
+            )
 
-    @mcp.tool()
-    async def input_text(
-        text: str,
-        intent_summary: str = "",
-        approval_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Input ASCII or Unicode text into the currently focused field."""
-        return await service.input_text(
-            text=text,
-            intent_summary=intent_summary,
-            approval_id=approval_id,
-            _phone_package=cfg.phone_touch_package if cfg.phone_keys else None,
-        )
+        @mcp.tool()
+        async def input_text(
+            text: str,
+            intent_summary: str = "",
+            approval_id: str | None = None,
+        ) -> dict[str, Any]:
+            """Input ASCII or Unicode text into the currently focused field."""
+            return await service.input_text(
+                text=text,
+                intent_summary=intent_summary,
+                approval_id=approval_id,
+            )
 
     @mcp.tool()
     async def keyevent(
@@ -513,7 +528,7 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Dispatch a whitelisted Android keyevent (e.g. HOME, BACK, ENTER, DEL, APP_SWITCH, PASTE)."""
         if cfg.phone_keys:
-            return await _phone_navigation(service, "keyevent", code, intent_summary)
+            return await phone_navigation("keyevent", code, intent_summary)
         return await service.keyevent(
             code=code,
             intent_summary=intent_summary,
@@ -528,7 +543,7 @@ def create_mcp_server(
     ) -> dict[str, Any]:
         """Launch an Android package name, explicit component (`pkg/.Activity`), or DeepLink URI."""
         if cfg.phone_keys:
-            return await _phone_navigation(service, "start_activity", component_or_uri, intent_summary)
+            return await phone_navigation("start_activity", component_or_uri, intent_summary)
         return await service.start_activity(
             component_or_uri=component_or_uri,
             intent_summary=intent_summary,

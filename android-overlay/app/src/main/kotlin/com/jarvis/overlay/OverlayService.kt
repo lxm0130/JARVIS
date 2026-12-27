@@ -88,6 +88,7 @@ class OverlayService : Service() {
     private var isRecording = false
     private var isConnected = false
     private var runningGoal: String? = null
+    private var localHub = false
 
     private val renderedMsgIds = HashSet<String>()
     private val approvals = ApprovalQueue()
@@ -172,6 +173,7 @@ class OverlayService : Service() {
     }
 
     private fun connectHub(cfg: OverlayConfig) {
+        localHub = cfg.baseUrl.trimEnd('/') == PHONE
         isConnected = false
         approvals.disconnect()
         renderApprovals()
@@ -250,6 +252,13 @@ class OverlayService : Service() {
             }
 
             is HubEvent.StatusChanged -> {
+                // The local driver honours the focused window, not the Activity
+                // behind a sheet. Give focus back before the first visual step.
+                if (localHub && runningGoal == null && event.runningGoal != null &&
+                    isExpanded && approvals.cards.isEmpty() && inputEdit.text.isNullOrBlank()
+                ) {
+                    setExpanded(false)
+                }
                 runningGoal = event.runningGoal
                 updateConnectionUi(
                     isConnected,

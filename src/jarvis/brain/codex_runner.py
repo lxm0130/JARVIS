@@ -48,6 +48,7 @@ class CodexCliRunner:
         phone_token: str = "",
         *,
         model: str | None = None,
+        phone_effort: str = "low",
         sandbox: str = "read-only",
         timeout_seconds: float = 180.0,
         hub: SessionHub | None = None,
@@ -55,6 +56,7 @@ class CodexCliRunner:
         self.phone_token = phone_token
         self.command = command
         self.model = model
+        self.phone_effort = phone_effort
         self.sandbox = sandbox
         self.timeout_seconds = timeout_seconds
         self.hub = hub
@@ -78,6 +80,8 @@ class CodexCliRunner:
         if self.phone_token:
             from jarvis.brain.phone_cli import MCP, phone_tools
 
+            if self.phone_effort in {"low", "medium", "high"}:
+                argv.extend(["-c", f'model_reasoning_effort="{self.phone_effort}"'])
             argv.extend(["--disable","shell_tool","-c", f'mcp_servers.jarvis-android.url="{MCP}"',
                          "-c",'mcp_servers.jarvis-android.bearer_token_env_var="JARVIS_MCP_AUTH_TOKEN"',
                          "-c","mcp_servers.jarvis-android.required=true"])

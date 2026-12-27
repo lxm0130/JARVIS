@@ -1,10 +1,25 @@
 # JARVIS Engineering Handoff & Verification Snapshot
 
-> **Last updated**: 2026-12-26
+> **Last updated**: 2026-12-27
 > **Repository**: https://github.com/lxm0130/JARVIS (`main` branch)  
-> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**94/94 passed**) | `android-overlay` v0.5.1 (`testDebugUnitTest`: 12 passed, `assembleDebug`, `assembleRelease` R8)
+> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**120/120 passed**) | `android-overlay` v0.5.2 (`testDebugUnitTest`: 14 passed, `assembleDebug`, `assembleRelease` R8)
 
 ---
+
+## Phone CLI latency, text and consecutive steps (v0.5.2)
+
+- Default phone-only reasoning effort is low; `JARVIS_PHONE_CLI_EFFORT=default` defers to the CLI. No model substitution. The model can inspect the next image in the same tap/swipe/input response, not a second model turn. No batch execution. `PhoneSteps` scopes the action budget, concurrency lock and stale-target checks to the Hub. An observation failure does not roll back or repeat an action.
+- The first Agy trial triggered a false deadlock after the disk and bar changed colour without changing the luminance dHash. The phone task guard now combines the original dHash with coarse RGB dominance bits. Existing step bounds, static-frame abort, stream dHash and the 11-tool surface are retained. Never infer foreground from a resumed Activity behind the lock screen.
+- On Sony XQ-FS72 the stock clipboard command reported no implementation despite exit 0. Termux now uses a private, write-only capsule receiver and requires a positive write acknowledgment plus unchanged focus before PASTE. UTF-8 input **replaces the clipboard**. No IME change or added Android permission. See [deployment guide](../deploy/TERMUX_DEPLOY_GUIDE.md).
+- Supervised hardware trials on an isolated random-target page, hybrid vision, temporary package scope, no manual approval time. Each task read random digits, hit a target, swiped left, focused the field and typed. The app independently checked the exact string. Times include model/network delays and roughly 1 s polling resolution; single samples, not a service-level guarantee.
+
+| CLI / input | Target → physical tap | Swipe dx | Exact input check | Hub task time |
+| --- | --- | ---: | --- | ---: |
+| Agy / digits | (458,1036) → (457,1033) | −705 | 1716 matched | 102.5 s (previous comparable run ~154 s) |
+| Agy / Chinese | (556,938) → (556,936) | −714 | 你好，世界 7631 matched | 95.4 s |
+| Codex / Chinese | (572,866) → (572,867) | −784 | 你好，世界 9723 matched | 46.1 s |
+
+Codex reported the green field but could not read back the complete text visually; the app's exact-match event verified it. A separate Codex digits-only timing was interrupted. These are development trials; the subsequent error-reporting/overlay changes were covered by the final build and regression checks, not a full new timed run. A DNS failure while refreshing Agy can return exit 1; report network failure, not logout. Android failing to instantiate Termux itself is a separate host issue.
 
 ## Phone CLI vision and gestures (v0.5.1)
 
@@ -79,7 +94,7 @@ See [VISION_ENGINE.md](VISION_ENGINE.md) for the complete architecture, security
 3. **Antigravity CLI (`agy`) on Headless Linux VPS**:
    - **Region check**: Google API rejects unsupported egress IP regions with `FAILED_PRECONDITION (code 400): User location is not supported for the API use`. Run `agy` only on a host in a Google-supported region; on other VPS hosts, switch to OpenRouter or Codex while keeping `agy` configured for future migration.
    - **`systemd` Keyring**: In non-SSH `systemd` services without `org.freedesktop.secrets`, `agy` may fail to load OAuth keyring tokens; configure supported headless auth or OS keyring when deploying `agy` on a supported-region server.
-4. **Unicode Input on Android**: `AdbRootDriver.input_text` uses `cmd clipboard set text` + `KEYCODE_PASTE` under Root to avoid third-party closed-source IME APKs.
+4. **Unicode Input on Android**: Legacy ADB/VPS uses `cmd clipboard set text` on supported ROMs; local Termux requires capsule 0.5.2 or later (see above).
 
 ---
 

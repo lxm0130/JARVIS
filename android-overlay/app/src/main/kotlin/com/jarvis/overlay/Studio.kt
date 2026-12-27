@@ -306,6 +306,7 @@ private fun CliAccounts(token:String, switching:Boolean, select:(String)->Unit) 
                         "ready" -> "已登录"
                         "login" -> "未登录"
                         "missing" -> "未安装"
+                        "network" -> "请检查 Termux 网络后刷新"
                         else -> "状态未知"
                     },color=mist,fontSize=12.sp)
                 }

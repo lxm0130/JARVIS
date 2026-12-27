@@ -34,6 +34,9 @@
             </intent-filter>
         </activity>
 
+        <!-- Explicit local write only. Never expose a clipboard API to other apps. -->
+        <receiver android:name=".ClipboardReceiver" android:exported="false" />
+
         <service
             android:name=".OverlayService"
             android:enabled="true"
