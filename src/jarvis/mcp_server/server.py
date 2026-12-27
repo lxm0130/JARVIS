@@ -120,6 +120,9 @@ class AtomicControlService:
         # Never accept a CLI-supplied token. Bind even ordinary approvals to the
         # exact action, task and foreground. Do not echo input data to clients.
         reason = assessment.reason or "请确认本次手机操作"
+        if (action == "input_text" and fg.package == "com.google.android.calculator"
+                and intent == "计算器整式输入"):
+            reason += " · 一次输入整条算式及等号。请确认计算器为空或已显示上次结果。"
         if action == "input_text" and needs_clipboard(args["text"]):
             reason += " · 将覆盖系统剪贴板"
         token = assessment.approval_id or self.guard.issue_approval(action, args, reason)

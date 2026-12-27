@@ -39,6 +39,13 @@ async def dispatch_hub_message(
     """Route a single phone-box user instruction via Fast-Path or the currently selected model."""
     client = InProcessControlClient(service)
     fast_path = FastPathRouter()
+    if settings.phone_keys and settings.enable_fast_path:
+        from jarvis.brain import calculator
+
+        calculation = calculator.calculate(text)
+        if calculation:
+            await calculator.dispatch(text, calculation, service, hub)
+            return
 
     # Keep sub-second Fast-Path regardless of which LLM backend is selected
     if settings.enable_fast_path and fast_path.match(text) is not None:
