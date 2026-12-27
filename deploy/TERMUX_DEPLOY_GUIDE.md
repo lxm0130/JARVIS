@@ -167,3 +167,4 @@ JARVIS_SCREEN_QUALITY=80
 ### 可选的 Agy 路由
 
 在本机选择默认 Agy，发送 `/auto 描述当前屏幕` 可对这一次识别使用 Hydrogen Low，不修改默认模型。参见[支持的指令、登录检查复用和 Vision Lab 专用流程实测](../docs/PHONE_PLAN.md)。
+完整的同屏点击规划、自动路由、常驻 CLI 和实测结果见[动态规划指南](../docs/DYNAMIC_PLAN.md)。仅用于非敏感、布局稳定的页面。

@@ -29,7 +29,13 @@ def _progress_hash(frame: dict[str, Any]) -> str:
     with Image.open(io.BytesIO(base64.b64decode(frame["image_base64"]))) as image:
         image.draft("RGB", (64, 64))
         cells = image.convert("RGB").resize((16, 16), Image.Resampling.BOX)
+        # Preserve small high-contrast glyph changes on an otherwise static page.
+        detail = image.convert("L").resize((48, 80), Image.Resampling.BOX)
     bits = int(frame["dhash"], 16)
+    for row in range(5, 76):
+        for col in range(1, 48):
+            delta = detail.getpixel((col, row)) - detail.getpixel((col - 1, row))
+            bits = (bits << 2) | (1 if delta > 36 else 2 if delta < -36 else 0)
     for y in range(16):
         for x in range(16):
             r, g, b = cells.getpixel((x, y))

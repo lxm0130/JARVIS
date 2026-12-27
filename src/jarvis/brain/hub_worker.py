@@ -101,6 +101,14 @@ async def dispatch_hub_message(
             runner.visual_plan = plan
             plan.steps.planning = True
         try:
+            if settings.phone_keys and text.startswith("/plan "):
+                from jarvis.brain.dynamic_plan import execute
+
+                await execute(service, settings, profile, runner, text)
+                service._cli_ready = (profile.id, until if warm else time.monotonic() + 60)
+                return
+            if getattr(service, "planner_host", None):
+                await service.planner_host.close()
             result = await runner.run(text, model_label=profile.label)
             if settings.phone_keys and result.ok:
                 service._cli_ready = (profile.id, until if warm else time.monotonic() + 60)
@@ -177,5 +185,7 @@ def start_hub_agent_worker(
                     await task
                 except asyncio.CancelledError:
                     pass
+                if getattr(service, "planner_host", None):
+                    await service.planner_host.close()
 
     app.router.lifespan_context = _wrapped_lifespan

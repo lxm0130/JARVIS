@@ -11,11 +11,11 @@ TASK = "Supervised isolated Vision Lab test. Use only jarvis-android MCP. Check 
 
 
 def route(profile, registry, text):
-    if profile.id != "agy-default" or not text.startswith("/auto "):
+    if profile.id != "agy-default" or not text.startswith(("/auto ", "/plan ")):
         return profile, text
-    goal = text[6:].strip()
+    goal = text.removeprefix("/auto ").strip()
     fast = registry.get_profile("agy-hydrogen")
-    simple = LabPlan.accepts(PACKAGE, goal) or (
+    simple = (goal.startswith("/plan ") and goal.count("|") < 4 and len(goal) <= 100) or LabPlan.accepts(PACKAGE, goal) or (
         len(goal) <= 60
         and goal.rstrip("。.!") in ("描述当前屏幕", "读取当前页面", "Describe this screen")
     )
