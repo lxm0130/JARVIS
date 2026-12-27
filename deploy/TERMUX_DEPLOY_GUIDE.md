@@ -103,6 +103,8 @@ Codex 使用 Termux 的 codex 包。Agy 使用 Google 官方 Android ARM64 1.6.4
 1. 在应用「连接」中选择本机，使用 JARVIS_MCP_AUTH_TOKEN 测试并保存。令牌只在手机上查看，不要分享。打开「模型 → CLI 账号」，刷新登录状态。下方通用模型列表的可用性只代表 CLI 已安装，不代表已登录。
 2. **Codex**：已有 ChatGPT 登录时直接点「使用」。如未登录，点击「打开 Termux」，运行 codex login --device-auth，在官方页面完成授权后返回刷新。普通 codex login 在测试机上报 Android context 初始化失败。不在 Hub 转发设备码或读取 CLI 凭证。
 3. **Antigravity**：点击「Google 登录」，在系统浏览器确认 Google 账号，等待本机回调，再返回应用刷新并点「使用」。链接会过期，超时后重新登录。账号状态由 agy login --status 判断，无法从 Android 直接共用 VPS 登录。
+
+在本机 Hub 的模型列表选择 **Agy · Hydrogen Low** 可单独试用 `gemini-4-hydrogen-low`，复用同一 Google 登录。仅在存在标准 `agy-default` 配置时自动添加，不改变 VPS 和原默认选择。账号或 CLI 不支持时，手动切回 **Antigravity CLI (agy)**；先确认当前页面状态，避免重复操作。见[真机分步对比](../docs/AGY_LATENCY.md)。
 4. 若浏览器回调不可达，在 Termux 使用下列备用命令，仅在官方 CLI 内完成授权，勿向他人发送授权码：
 
 ~~~bash

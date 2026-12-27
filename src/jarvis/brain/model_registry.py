@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -225,6 +225,15 @@ class ModelRegistry:
                     model="default",
                 ),
             ]
+
+        if settings.phone_keys and not any(p.id == "agy-hydrogen" for p in profiles):
+            base = next((p for p in profiles if p.id == "agy-default" and p.backend == "agy"
+                         and p.model == "default"), None)
+            if base:
+                profiles.append(replace(
+                    base, id="agy-hydrogen", label="Agy · Hydrogen Low",
+                    model="gemini-4-hydrogen-low",
+                ))
 
         state_path = settings.model_state_path if persist_state else None
         return cls(

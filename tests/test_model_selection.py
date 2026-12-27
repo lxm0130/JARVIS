@@ -28,6 +28,33 @@ from jarvis.security.guard import SafetyGuard
 POLICY_PATH = Path(__file__).resolve().parents[1] / "config" / "safety_policy.yaml"
 
 
+def test_phone_agy_hydrogen_is_opt_in(tmp_path: Path) -> None:
+    cfg = JarvisSettings(phone_keys=True, models_config_path=tmp_path / "missing.yaml")
+    registry = ModelRegistry.from_settings(cfg, persist_state=False)
+    assert registry.create_cli_runner("agy-default").model == "default"
+    fast = registry.create_cli_runner("agy-hydrogen")
+    assert fast.model == "gemini-4-hydrogen-low"
+    assert fast.command == cfg.agy_command
+    cfg.phone_keys = False
+    assert ModelRegistry.from_settings(cfg, persist_state=False).get_profile("agy-hydrogen") is None
+
+
+@pytest.mark.parametrize("model", ["default", "custom"])
+def test_agy_preserves_operator_catalog(tmp_path: Path, model: str) -> None:
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        f"profiles:\n  - {{id: agy-default, backend: agy, model: {model}}}\n"
+        + ("  - {id: agy-hydrogen, backend: agy, model: pinned}\n" if model == "default" else ""),
+        encoding="utf-8",
+    )
+    cfg = JarvisSettings(phone_keys=True, models_config_path=path)
+    registry = ModelRegistry.from_settings(cfg, persist_state=False)
+    if model == "default":
+        assert registry.create_cli_runner("agy-hydrogen").model == "pinned"
+    else:
+        assert registry.get_profile("agy-hydrogen") is None
+
+
 def _dummy_screen() -> ScreenCapture:
     return ScreenCapture(
         image_base64="AAAA",
