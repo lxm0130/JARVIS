@@ -44,7 +44,7 @@ def _progress_hash(frame: dict[str, Any]) -> str:
     return format(bits, "x")
 
 
-def _reply(payload: dict[str, Any]) -> CallToolResult:
+def phone_reply(payload: dict[str, Any]) -> CallToolResult:
     """Only native MCP image blocks contain JPEG data, never the JSON metadata."""
     content: list[TextContent | ImageContent] = []
     meta = dict(payload)
@@ -113,7 +113,9 @@ class PhoneSteps:
                 self.invalidate()
                 return CallToolResult(
                     is_error=True,
-                    content=[TextContent(text="Task stopped, screen locked or foreground unavailable")],
+                    content=[
+                        TextContent(text="Task stopped, screen locked or foreground unavailable")
+                    ],
                 )
             capture = self.service.wait_for_screen_settle if settle else self.service.get_screen
             result = await capture(**kwargs)
@@ -129,11 +131,15 @@ class PhoneSteps:
                     self.loop.record_observation(
                         _progress_hash(result.get("screen", result)), "/".join(target)
                     )
-            return _reply({**result, "foreground": {"package": target[0], "activity": target[1]}})
+            return phone_reply(
+                {**result, "foreground": {"package": target[0], "activity": target[1]}}
+            )
 
     async def _gesture(self, action: str, **kwargs: Any) -> CallToolResult:
         def blocked(reason: str) -> CallToolResult:
-            return _reply({"ok": False, "action": action, "status": "blocked", "message": reason})
+            return phone_reply(
+                {"ok": False, "action": action, "status": "blocked", "message": reason}
+            )
 
         if self.busy.locked():
             return blocked("Wait for the previous action")
@@ -153,33 +159,36 @@ class PhoneSteps:
                 **kwargs, _phone_package=self.cfg.phone_touch_package, _expected_target=target
             )
             if not result["ok"] or target is None:
-                return _reply(result)
-            # The action has already happened. Observation failure must never cause replay.
-            try:
-                await asyncio.sleep(0.25)
-                if await self._foreground() != target:
-                    raise RuntimeError("Foreground changed")
-                frame = await self.service.get_screen(allow_cached=False)
-                if await self._foreground() != target:
-                    raise RuntimeError("Foreground changed")
-                signature = _progress_hash(frame)
-            except Exception:
-                self.invalidate()
-                result["observation"] = "Unavailable; inspect a fresh screen, do not replay"
-                return _reply(result)
-            _, stop, feedback = self.loop.record_observation(
-                signature, "/".join(target), action_signature=action
-            )
-            if stop:
-                self.stopped = feedback
-                result["stop"] = feedback
-            return _reply(
-                {
-                    **result,
-                    "screen": frame,
-                    "foreground": {"package": target[0], "activity": target[1]},
-                }
-            )
+                return phone_reply(result)
+            return phone_reply(await self.feedback(action, result, target))
+
+    async def feedback(
+        self, action: str, result: dict[str, Any], target: tuple[str, str]
+    ) -> dict[str, Any]:
+        # The action has already happened. Observation failure must never cause replay.
+        try:
+            await asyncio.sleep(0.45 if action == "keyevent" else 0.25)
+            if await self._foreground() != target:
+                raise RuntimeError("Foreground changed")
+            frame = await self.service.get_screen(allow_cached=False)
+            if await self._foreground() != target:
+                raise RuntimeError("Foreground changed")
+            signature = _progress_hash(frame)
+        except Exception:
+            self.invalidate()
+            result["observation"] = "Unavailable; inspect a fresh screen, do not replay"
+            return result
+        _, stop, feedback = self.loop.record_observation(
+            signature, "/".join(target), action_signature=action
+        )
+        if stop:
+            self.stopped = feedback
+            result["stop"] = feedback
+        return {
+            **result,
+            "screen": frame,
+            "foreground": {"package": target[0], "activity": target[1]},
+        }
 
     async def tap(
         self,

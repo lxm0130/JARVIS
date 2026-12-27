@@ -129,6 +129,14 @@ CLI 模式仍依赖网络和账号额度。**本机部署不等于离线推理**
 - 中文、表情、部分特殊符号和字面量 `%s` 会**覆盖系统剪贴板**，请先保存重要内容。新版胶囊使用非导出的接收器，仅写入、不读取旧内容、不切换输入法。写入未收到确认或前台变化时不发送粘贴键。单次限 500 个字符，不支持换行等控制字符。请核对输入结果，禁止输入密码或验证码。普通 ASCII 仍用原有输入方式。
 - 锁屏、通知栏遮挡或前台窗口无法识别时，先解锁、收起通知栏并切回目标应用。若账号页提示网络异常，先检查 Termux 前台能否正常打开，以及在后台时能否联网，再点刷新；不要反复重新授权。若 Android 在加载 Termux 应用时即报错，可先核查该应用的系统安装状态和应用可见性设置；不要清除 Termux 数据。
 
+### Termux 和 Termux:Boot 同时闪退、切后台后无法解析域名
+
+若系统显示两者已安装，但崩溃记录为 `LoadedApk.initializeJavaContextClassLoader` / `Unable to get package info`，先检查是否对这两个包启用了应用可见性过滤。Sony 实测：仅取消 HMA-OSS 对 `com.termux` 与 `com.termux.boot` 的过滤后，Termux 能正常启动。无需卸载、清数据或重新登录。
+
+1. 打开 Termux，保留运行中的会话，切换到其他应用后再检测联网。只运行 ADB 的 `run-as` 进程并不等价于启动 Termux 的前台服务。
+2. 检查 Android 网络策略时按实际 UID 查看 `effective`，不要仅凭 `blocked=APP_BACKGROUND` 判定受限。在这台 Sony 上会话运行后为 `procState=FGS`、`effective=NONE`。不要关闭全局省电或防火墙策略。
+3. 手机解锁后在项目目录执行 `bash deploy/termux.sh start`、`bash deploy/termux.sh check`，再到胶囊刷新 CLI 账号。打开 Boot 应用只验证能启动，开机自启需另行重启测试。
+
 ## 智能混合视觉引擎（可选，L2 帧流 + 关键帧筛选）
 
 默认保持 `JARVIS_VISION_MODE=snapshot`（原 L1 截屏）。如需在手机独立模式下启用按需 L2 视频流与智能关键帧去重，先安装 Termux `ffmpeg`：

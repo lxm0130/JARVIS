@@ -34,7 +34,8 @@ Type only requested text into a visibly focused field. Include a clear intent_su
 Complete the requested steps in order, one action at a time. The server handles approval.
 Do not retry a failed or uncertain action. Verify the final result in the returned image.
 If the soft keyboard visibly obscures the typed result and navigation is permitted, use
-BACK once to dismiss it, then get_screen to verify foreground and result. Never retype.
+BACK once to dismiss it. Check the returned foreground and picture directly; only call
+get_screen if missing or unclear. Never retype.
 """
     return f"""Operate the user's Android phone only through jarvis-android MCP: {tools}.
 User request: {goal.strip()}

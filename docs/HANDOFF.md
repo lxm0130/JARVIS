@@ -2,9 +2,15 @@
 
 > **Last updated**: 2026-12-27
 > **Repository**: https://github.com/lxm0130/JARVIS (`main` branch)  
-> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**120/120 passed**) | `android-overlay` v0.5.2 (`testDebugUnitTest`: 14 passed, `assembleDebug`, `assembleRelease` R8)
+> **Test Baseline**: `ruff check src tests tools` (0 errors) | `pytest -v` (**122/122 passed**) | `android-overlay` v0.5.2 (`testDebugUnitTest`: 14 passed, `assembleDebug`, `assembleRelease` R8)
 
 ---
+
+## Follow-up: Sony background networking and keyboard feedback
+
+- Termux and Termux:Boot crashed before JARVIS started. Reinstalling the identical Termux APK did not help. After the user excluded just those two apps from HMA-OSS filtering, Termux opened normally. With Vision Lab foreground, Termux retained its foreground service and the UID network rule reported effective=NONE. Both authenticated CLIs worked without re-login. See [troubleshooting](../deploy/TERMUX_DEPLOY_GUIDE.md).
+- The Codex digits-only retest on 6ac8bca completed in 48.04 s, 2173 matched, tap (259,793) vs (259,794), swipe −777 px. On the new build Codex repeated the task in 47.11 s with an exact hit at (828,1046), swipe −768 px, 1546 matched. Termux:Boot opened successfully; a full reboot was not tested.
+- Phone BACK now returns an image only after a preceding visual observation and a matching foreground before and after capture. It never automatically presses BACK. The Agy trial completed in 139.22 s, 1277 matched, tap (356,1069) vs (356,1068), swipe −704 px. The BACK action and its feedback were recorded one second apart, without a separate model-driven screenshot request. Total latency did not improve over the previous 102.5 s sample. Do not claim a speedup from these samples.
 
 ## Phone CLI latency, text and consecutive steps (v0.5.2)
 

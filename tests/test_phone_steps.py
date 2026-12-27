@@ -98,6 +98,29 @@ async def test_deadlock_stops_mutations_until_next_task():
     assert len(driver.state.history) == 2
 
 
+@pytest.mark.parametrize("change", [False, True])
+async def test_back_feedback_only_for_same_activity(change, monkeypatch):
+    mcp, svc, driver = await setup_phone()
+    original = driver.keyevent
+
+    async def dispatch(code):
+        result = await original(code)
+        if change:
+            driver.state.activity = ".Different"
+        return result
+
+    monkeypatch.setattr(driver, "keyevent", dispatch)
+    capture = AsyncMock(wraps=svc.get_screen)
+    monkeypatch.setattr(svc, "get_screen", capture)
+    reply = await mcp.call_tool("keyevent", {"code": "BACK"})
+    assert reply.structured_content["ok"]
+    assert capture.await_count == (0 if change else 1)
+    assert [b.type for b in reply.content] == (["text"] if change else ["text", "image"])
+    assert len(driver.state.history) == 1
+    if change:
+        assert not (await mcp.call_tool("tap", TAP)).structured_content["ok"]
+
+
 async def test_feedback_failure_is_not_replay_permission(monkeypatch):
     mcp, svc, driver = await setup_phone()
     monkeypatch.setattr(svc, "get_screen", AsyncMock(side_effect=RuntimeError("private")))

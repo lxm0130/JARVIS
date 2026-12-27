@@ -24,7 +24,7 @@ from jarvis.hub.session_hub import SessionHub
 from jarvis.hub.voice import OpenAICompatibleVoiceTranscriber, VoiceTranscriber
 from jarvis.hub.web import build_hub_app
 from jarvis.mcp_server.auth import BearerAuthMiddleware, validate_network_binding
-from jarvis.mcp_server.phone_steps import PhoneSteps
+from jarvis.mcp_server.phone_steps import PhoneSteps, phone_reply
 from jarvis.models.actions import ActionResult, CoordSpace
 from jarvis.security.guard import SafetyGuard
 
@@ -430,6 +430,8 @@ def create_mcp_server(
                 return {"ok": False, "status": "blocked", "message": "Check foreground first"}
             result = await _phone_navigation(service, action, value, intent)
             if result.get("ok"):
+                if action == "keyevent" and value == "BACK" and steps.target:
+                    return await steps.feedback(action, result, steps.target)
                 steps.invalidate()
             return result
 
@@ -520,20 +522,26 @@ def create_mcp_server(
                 approval_id=approval_id,
             )
 
-    @mcp.tool()
-    async def keyevent(
-        code: str,
-        intent_summary: str = "",
-        approval_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Dispatch a whitelisted Android keyevent (e.g. HOME, BACK, ENTER, DEL, APP_SWITCH, PASTE)."""
-        if cfg.phone_keys:
-            return await phone_navigation("keyevent", code, intent_summary)
-        return await service.keyevent(
-            code=code,
-            intent_summary=intent_summary,
-            approval_id=approval_id,
-        )
+    if cfg.phone_keys:
+        @mcp.tool(name="keyevent")
+        async def phone_keyevent(
+            code: str, intent_summary: str = "", approval_id: str | None = None,
+        ) -> CallToolResult:
+            """HOME or BACK only. BACK can return a fresh image if still in the same Activity."""
+            return phone_reply(await phone_navigation("keyevent", code, intent_summary))
+    else:
+        @mcp.tool()
+        async def keyevent(
+            code: str,
+            intent_summary: str = "",
+            approval_id: str | None = None,
+        ) -> dict[str, Any]:
+            """Dispatch a whitelisted Android keyevent (e.g. HOME, BACK, ENTER, DEL, APP_SWITCH, PASTE)."""
+            return await service.keyevent(
+                code=code,
+                intent_summary=intent_summary,
+                approval_id=approval_id,
+            )
 
     @mcp.tool()
     async def start_activity(
