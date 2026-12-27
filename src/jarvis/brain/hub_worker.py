@@ -11,6 +11,7 @@ while preserving zero-LLM millisecond Fast-Path execution for simple navigation 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -21,6 +22,7 @@ from jarvis.brain.agent import AgentOrchestrator
 from jarvis.brain.fast_path import FastPathRouter
 from jarvis.brain.mcp_client import InProcessControlClient
 from jarvis.brain.model_registry import ModelRegistry
+from jarvis.brain.visual_plan import PlanStopped
 from jarvis.config import JarvisSettings
 from jarvis.hub.session_hub import SessionHub
 from jarvis.mcp_server.server import AtomicControlService
@@ -72,9 +74,20 @@ async def dispatch_hub_message(
         return
 
     if profile.backend in ("codex", "agy"):
+        plan = None
         if settings.phone_keys:
             from jarvis.brain.phone_cli import login_state
-            state = await login_state(profile.backend)
+            from jarvis.brain.visual_plan import LabPlan, route
+
+            profile, text = route(profile, registry, text)
+            if LabPlan.accepts(settings.phone_touch_package, text):
+                plan = LabPlan(service.phone_steps)
+            # Reuse only a recent successful login probe for this Hub/profile.
+            # Never reuse model context, MCP permissions, or an old task's output.
+            previous, until = getattr(service, "_cli_ready", (None, 0))
+            warm = previous == profile.id and time.monotonic() < until
+            state = "ready" if warm else await login_state(profile.backend)
+            service._cli_ready = (None, 0)
             if state != "ready":
                 message = {
                     "network": "无法检查账号，请检查 Termux 网络及后台联网权限，再刷新账号。",
@@ -84,7 +97,20 @@ async def dispatch_hub_message(
                 await hub.post_assistant_reply(message, kind="alert")
                 return
         runner = registry.create_cli_runner(profile.id, hub=hub)
-        await runner.run(text, model_label=profile.label)
+        if plan:
+            runner.visual_plan = plan
+            plan.steps.planning = True
+        try:
+            result = await runner.run(text, model_label=profile.label)
+            if settings.phone_keys and result.ok:
+                service._cli_ready = (profile.id, until if warm else time.monotonic() + 60)
+        except PlanStopped as exc:
+            await hub.post_assistant_reply(
+                f"视觉验证未通过（{exc}），已停止。请检查页面，不要重复执行。", kind="alert"
+            )
+        finally:
+            if plan:
+                plan.steps.planning = False
         return
 
     vlm = registry.get_vlm_provider(profile.id)

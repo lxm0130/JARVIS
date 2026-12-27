@@ -258,9 +258,11 @@ class FrameStreamBuffer:
                 return self._latest_stream_frame.frame
 
             # Briefly await an incoming damage frame (e.g. post-overlay-hide or active animation)
+            previous = self._latest_stream_frame
             seq_before = self._frame_seq
-            await self._wait_for_seq_change(seq_before, self._stream_fresh_wait_sec)
-            if self.is_stream_active and self._latest_stream_frame is not None:
+            got_frame = await self._wait_for_seq_change(seq_before, self._stream_fresh_wait_sec)
+            if (got_frame and self.is_stream_active and self._latest_stream_frame is not None
+                    and self._latest_stream_frame is not previous):
                 return self._latest_stream_frame.frame
 
         # If a stream provider is attached and connected, wait briefly for its first frame

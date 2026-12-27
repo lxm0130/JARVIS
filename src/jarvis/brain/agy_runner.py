@@ -58,6 +58,7 @@ class AgyCliRunner:
         hub: SessionHub | None = None,
     ) -> None:
         self.phone_token = phone_token
+        self.visual_plan = None
         self.command = command
         self.model = model
         self.phone_effort = phone_effort
@@ -98,6 +99,8 @@ class AgyCliRunner:
                 argv.extend(["--effort", self.phone_effort])
             argv.append("--disable-slash-commands")
             prompt = phone_prompt(goal, interactive=interactive)
+            if self.visual_plan:
+                prompt = self.visual_plan.prompt
             options = {"env":env, "cwd":env["HOME"], "stdin":asyncio.subprocess.DEVNULL}
             config = agy_config(env, self.phone_token)
         else:
@@ -165,6 +168,8 @@ class AgyCliRunner:
                     await self.hub.post_assistant_reply(msg, kind="alert")
                 return AgyRunResult(ok=False, output=msg, stopped_reason="unconfirmed")
             final_text = stdout_text or "已完成指令。"
+            if self.visual_plan:
+                final_text = await self.visual_plan.execute(final_text)
             if self.hub is not None and after_reply_count == before_reply_count:
                 await self.hub.post_assistant_reply(final_text[:1500], kind="reply")
             return AgyRunResult(ok=True, output=final_text, stopped_reason="done")

@@ -65,6 +65,7 @@ class PhoneSteps:
         self.cfg = cfg
         self.hub = service.hub
         self.busy = asyncio.Lock()
+        self.planning = False
         self.generation = -1
         self._sync_task()
 
@@ -87,6 +88,8 @@ class PhoneSteps:
         return current is not None and (not self.target or self.target == current)
 
     def begin(self) -> str:
+        if self.planning:
+            return "Read-only planning phase"
         self._sync_task()
         if self.hub.abort_requested or not self.hub.running_goal:
             return "No active task"
@@ -109,6 +112,9 @@ class PhoneSteps:
         async with self.busy:
             self._sync_task()
             target = await self._foreground()
+            if self.planning and (not target or target[0] != self.cfg.phone_touch_package):
+                self.invalidate()
+                return CallToolResult(is_error=True, content=[TextContent(text="Unexpected app")])
             if not target:
                 self.invalidate()
                 return CallToolResult(

@@ -54,6 +54,7 @@ class CodexCliRunner:
         hub: SessionHub | None = None,
     ) -> None:
         self.phone_token = phone_token
+        self.visual_plan = None
         self.command = command
         self.model = model
         self.phone_effort = phone_effort
@@ -118,6 +119,8 @@ class CodexCliRunner:
                 from jarvis.brain.phone_cli import cli_env, phone_prompt
 
                 prompt = phone_prompt(goal, interactive=self.hub is not None)
+                if self.visual_plan:
+                    prompt = self.visual_plan.prompt
                 options = {"cwd":tmp_dir, "env":dict(cli_env("codex"), JARVIS_MCP_AUTH_TOKEN=self.phone_token)}
             else:
                 prompt = _CODEX_PROMPT_TEMPLATE.format(goal=goal.strip())
@@ -197,6 +200,8 @@ class CodexCliRunner:
                         await self.hub.post_assistant_reply(msg, kind="alert")
                     return CodexRunResult(ok=False, output=msg, stopped_reason="empty_output")
                 final_text = last_msg or stdout_text or "已完成指令。"
+                if self.visual_plan:
+                    final_text = await self.visual_plan.execute(final_text)
                 if self.hub is not None and after_reply_count == before_reply_count:
                     await self.hub.post_assistant_reply(final_text[:1500], kind="reply")
                 return CodexRunResult(ok=True, output=final_text, stopped_reason="done")

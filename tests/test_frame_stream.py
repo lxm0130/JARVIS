@@ -97,6 +97,23 @@ class FakeStreamProvider(FrameStreamProvider):
         await self._callback(frame)
 
 
+@pytest.mark.asyncio
+async def test_uncached_request_does_not_return_previous_filtered_frame():
+    async def pull():
+        return _make_capture(2, backend="root_screencap_pipe")
+
+    provider = FakeStreamProvider()
+    buf = FrameStreamBuffer(pull, stream_provider=provider, stream_fresh_wait_sec=0,
+                            stream_fresh_window_sec=0)
+    await buf.start_stream()
+    try:
+        await provider.emit(_make_capture(1, backend="scrcpy_h264"))
+        assert (await buf.capture_now(allow_cached=True)).capture_backend == "scrcpy_h264"
+        assert (await buf.capture_now(allow_cached=False)).capture_backend == "root_screencap_pipe"
+    finally:
+        await buf.stop_stream()
+
+
 def test_mjpeg_extractor_handles_split_chunks_and_preamble() -> None:
     f1 = _make_jpeg_bytes(1)
     f2 = _make_jpeg_bytes(2)

@@ -439,6 +439,7 @@ def create_mcp_server(
     # schema intact for non-phone clients while exposing the same two tool names.
     if cfg.phone_keys:
         steps = PhoneSteps(service, cfg)
+        service.phone_steps = steps
         mcp.tool()(steps.tap)
         mcp.tool()(steps.swipe)
         mcp.tool()(steps.input_text)
